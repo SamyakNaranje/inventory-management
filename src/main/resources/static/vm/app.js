@@ -199,7 +199,8 @@ function renderBilling(focus = false) {
         <form id="add-item"><div class="fields">${select("Choose item", "product", option("", "Select item") + state.items.filter(item => !originalType || sourceLine(draft, item.id)).map(item => option(item.id, item.name + " · " + item.barcode + (item.altUnit ? " · " + item.altUnit + " = " + unitText(item.altFactor) + " " + item.unit : ""))).join(""))}
         ${originalType ? "" : select("Add as", "entryUnit", option("base", "Base unit") + option("alternate", "Alternate unit"))}</div>${submit("Add item")}</form>`) +
         card("Cart", table(["Item", "Qty", "Unit price", "Discount %", "GST %", "Total", ""], draft.lines.map((line, index) => [
-            escapeHTML(line.name) + (line.unit ? "<br><small>" + escapeHTML(line.unit) + "</small>" : ""), lineInput(index, "qty", unitText(line.qty), "0.001"),
+            escapeHTML(line.name) + (line.unit ? "<br><small>" + escapeHTML(line.unit) + "</small>" : "") +
+            serialLineField(draft, line, index), lineInput(index, "qty", unitText(line.qty), "0.001"),
             originalType ? money(line.price) : lineInput(index, "price", line.price / 100, "0.01"),
             originalType ? line.discount / 100 : lineInput(index, "discount", line.discount / 100, "0.01"),
             line.tax / 100, money(totals([line]).total), button("remove", index, "Remove")
@@ -220,6 +221,11 @@ function renderBilling(focus = false) {
     }
     if (focus) $("#scan")?.focus();
 }
+function serialLineField(draft, line, index) {
+    if (!["sale", "saleReturn"].includes(draft.type) || !(state.serials || []).some(entry => entry.item === line.item)) return "";
+    return `<label>Serial numbers<input data-line="${index}" data-key="serialCodes"
+        value="${escapeHTML(line.serialCodes)}" placeholder="Separate with commas"></label>`;
+}
 function lineInput(index, key, value, step) {
     return `<input aria-label="${key} for line ${index + 1}" data-line="${index}" data-key="${key}" type="number" min="0" step="${step}" value="${value}">`;
 }
@@ -239,7 +245,7 @@ function addLine(itemId, entryUnit = "base") {
     else draft.lines.push({ ...(source || {
         item: item.id, name: item.name, barcode: item.barcode, hsn: item.hsn, unit: item.unit, mrp: item.mrp, cost: item.cost,
         price: page === "Purchases" ? item.cost : item.price, discount: 0, tax: item.tax
-    }), qty });
+    }), qty, serialCodes: "" });
     renderBilling(true);
     note("Added " + item.name + ".");
 }
@@ -308,10 +314,18 @@ function renderStock() {
             ])))) +
         card("Transfer stock", form("transfer-stock", select("Item", "item", itemOptions) +
             select("From", "from", warehouseOptions()) + select("To", "to", option("", "Choose destination") + warehouseOptions()) +
-            qtyField + dateField, "Transfer")) +
+            qtyField + field("Serial numbers (optional)", "serialCodes", 'placeholder="Separate with commas"') + dateField, "Transfer")) +
         card("Transfer history", table(["Date", "Item", "From", "To", "Quantity"], (state.transfers || []).map(entry => [
             escapeHTML(entry.date), escapeHTML(entry.name), escapeHTML(warehouseName(entry.from)), escapeHTML(warehouseName(entry.to)), unitText(entry.qty)
         ]))) +
+        card("Serial numbers",
+            form("register-serial", select("Item", "item", itemOptions) + select("Warehouse", "warehouse", warehouseOptions()) +
+                field("Serial number", "code", 'required maxlength="80"'), "Register serial") +
+            table(["Item", "Serial", "Location"], (state.serials || []).map(entry => [
+                escapeHTML(state.items.find(item => item.id === entry.item)?.name), escapeHTML(entry.code),
+                entry.warehouse ? escapeHTML(warehouseName(entry.warehouse)) :
+                    "Sold on " + escapeHTML(state.documents.find(document => document.id === entry.soldBy)?.number)
+            ]))) +
         card("Batch and expiry", '<p>Assign a batch to stock already counted at a warehouse. Sales use the earliest-expiring eligible batches first.</p>' +
             form("assign-batch", select("Item", "item", itemOptions) + select("Warehouse", "warehouse", warehouseOptions()) +
                 field("Batch number", "number", 'required maxlength="60"') + field("Expiry date", "expiry", "required", "date") +
@@ -453,6 +467,9 @@ panel.addEventListener("submit", event => {
             case "transfer-stock":
                 mutate(next => transferStock(next, { ...data, qty: quantity(data.qty) }));
                 break;
+            case "register-serial":
+                mutate(next => registerSerial(next, { ...data, code: data.code.trim() }));
+                break;
             case "assign-batch":
                 mutate(next => assignBatch(next, { ...data, number: data.number.trim(), qty: quantity(data.qty) }));
                 break;
@@ -520,6 +537,10 @@ panel.addEventListener("change", event => {
         } else if (input.dataset.line !== undefined) {
             const line = draft.lines[Number(input.dataset.line)];
             const key = input.dataset.key;
+            if (key === "serialCodes") {
+                line.serialCodes = input.value;
+                return;
+            }
             let value;
             try {
                 value = key === "qty" ? quantity(input.value) : key === "price" ?
@@ -541,6 +562,10 @@ function print(html) {
     $("#printout").innerHTML = html;
     window.print();
 }
+function printedSerials(line) {
+    const codes = (line.serials || []).map(serial => state.serials?.find(entry => entry.id === serial)?.code).filter(Boolean);
+    return codes.length ? "<br><small>Serials: " + escapeHTML(codes.join(", ")) + "</small>" : "";
+}
 function printRecord(record) {
     const { amounts } = record;
     print(`<article class="receipt ${state.settings.paper === "80mm" ? "thermal" : ""}">
@@ -548,7 +573,7 @@ function printRecord(record) {
         <h3>${documentTypes[record.type].title} ${escapeHTML(record.number)}</h3>
         <p>${escapeHTML(record.date)} · ${escapeHTML(record.partyName || "Walk-in")} ${escapeHTML(record.partyGstin || "")}<br>${escapeHTML(record.partyAddress)}</p>
         ${table(["Item", "Qty", "MRP", "Rate", "Disc.", "GST", "Total"], record.lines.map(line => [
-            escapeHTML(line.name) + (line.hsn ? "<br><small>HSN/SAC " + escapeHTML(line.hsn) + "</small>" : ""), unitText(line.qty) + " " + escapeHTML(line.unit), money(line.mrp), money(line.price), line.discount / 100 + "%", line.tax / 100 + "%", money(totals([line]).total)
+            escapeHTML(line.name) + (line.hsn ? "<br><small>HSN/SAC " + escapeHTML(line.hsn) + "</small>" : "") + printedSerials(line), unitText(line.qty) + " " + escapeHTML(line.unit), money(line.mrp), money(line.price), line.discount / 100 + "%", line.tax / 100 + "%", money(totals([line]).total)
         ]))}
         <p>Subtotal ${money(amounts.net)} · Discount ${money(amounts.discount)} · ${gstText(record.gst || gstBreakdown(amounts.tax, "unclassified"))}</p>
         <p><strong>Total ${money(amounts.total)}</strong></p>
