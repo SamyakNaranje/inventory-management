@@ -29,3 +29,16 @@ jobs:
           java-version: '21'
           cache: maven
       - run: mvn -B verify
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: target/surefire-reports/
+      - name: Build container
+        run: docker build -t inventory-management:ci .
+      - name: Upload application jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: inventory-management
+          path: target/inventory-management-0.1.0-SNAPSHOT.jar

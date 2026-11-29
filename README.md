@@ -82,6 +82,9 @@ src/main/java/.../{controller,service,repository,model,dto,security,config,excep
 src/main/resources/{templates,static,db/migration}
 src/test; pom.xml; Dockerfile; compose.yaml; .github/workflows.
 
+## Phase 3 — Build and runtime foundation
+Java 21, Maven, Actuator health, non-root multi-stage Docker image and CI artifacts added. Build verification remains pending. Set a strong local DB_PASSWORD in your shell, then run `docker compose up --build -d` for both services. Alternatively run `docker compose up -d db` and `mvn verify` followed by `mvn spring-boot:run`. Local endpoints bind to loopback; do not expose before security implementation. CI runs tests before building the container; the Docker packaging step itself skips tests.
+
 ## Database setup (verification pending)
 Set DB_PASSWORD in your shell, run `docker compose up -d db`, then `mvn verify` and `mvn spring-boot:run`. Flyway creates the catalog schema. Do not expose the application publicly before authentication is implemented.
 
@@ -133,6 +136,8 @@ Java 21, Maven, PostgreSQL. Configure database credentials through environment v
 ## Implemented scaffold endpoint
 
 `curl http://localhost:8080/api/v1/status` (legacy `/api/status` also supported) (requires running application; verification pending).
+
+Health check: `curl http://localhost:8080/actuator/health` (database connectivity included; verification pending).
 
 ## Important API endpoints and cURL examples (proposed contracts, not working yet)
 Examples assume local server and authenticated cookie session. CSRF token must be obtained from the planned session endpoint and supplied for writes. Update examples to match actual implementation and test them in each phase.
