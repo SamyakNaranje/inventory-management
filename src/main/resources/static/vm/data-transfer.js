@@ -89,9 +89,12 @@ const paymentMethods = ["Cash", "UPI", "Card", "Bank transfer"];
 const checkoutMethods = [...paymentMethods, "Credit", "Split"];
 const optionalText = value => value === undefined || isText(value);
 
+function validBackupBusiness(business) {
+    return isObject(business) && isText(business.gstin) && isText(business.address) && optionalText(business.phone);
+}
 function validBackupSettings(settings) {
-    return isObject(settings) && isText(settings.gstin) && isText(settings.address) &&
-        optionalText(settings.phone) && ["A4", "80mm"].includes(settings.paper) &&
+    return validBackupBusiness(settings) && (settings.billLogo === undefined || validBillLogo(settings.billLogo)) &&
+        ["A4", "80mm"].includes(settings.paper) &&
         (settings.labelSize === undefined || ["50x30", "58x40"].includes(settings.labelSize));
 }
 
@@ -195,7 +198,7 @@ function readBackup(text) {
         entry.lines.every(line => validLine(line, saved)) && new Set(entry.lines.map(line => line.item)).size === entry.lines.length;
     const documentNumbers = new Set();
     const documents = recordIds(state.documents, entry => {
-        if (!validDraft(entry, true) || !isWhole(entry.paid) || !validBackupSettings(entry.business) ||
+        if (!validDraft(entry, true) || !isWhole(entry.paid) || !validBackupBusiness(entry.business) ||
             ![entry.partyName, entry.partyGstin, entry.partyAddress].every(optionalText) || !isObject(entry.amounts) ||
             !["net", "discount", "tax", "total", "cost"].every(key => isWhole(entry.amounts[key])) ||
             entry.amounts.net + entry.amounts.tax !== entry.amounts.total || entry.paid > entry.amounts.total ||

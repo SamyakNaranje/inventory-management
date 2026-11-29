@@ -49,6 +49,24 @@ test('standalone workspace prints labels and reprints an invoice without saving 
  await expect(page.locator('#notice')).toContainText('was not found');
 
  await navigation.getByRole('link', {name:'Settings', exact:true}).click();
+ const logo = await page.evaluate(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 900;
+  canvas.height = 300;
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#111';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/png').split(',')[1];
+ });
+ await page.getByLabel('Logo image').setInputFiles({name:'bill-logo.png', mimeType:'image/png', buffer:Buffer.from(logo, 'base64')});
+ await page.getByRole('button', {name:'Save bill logo'}).click();
+ await expect(page.getByAltText('Current bill logo')).toBeVisible();
+ await navigation.getByRole('link', {name:'Billbook', exact:true}).click();
+ await page.getByLabel('Bill number').fill('INV-00001');
+ await page.getByRole('button', {name:'Find bill'}).click();
+ await page.getByRole('button', {name:'Print this bill'}).click();
+ await expect(page.locator('#printout .receipt:not(.thermal) .receipt-logo')).toHaveAttribute('src', /^data:image\/png;base64,/);
+ await navigation.getByRole('link', {name:'Settings', exact:true}).click();
  await page.getByLabel('Receipt paper').selectOption('80mm');
  await page.getByRole('button', {name:'Save settings'}).click();
  await navigation.getByRole('link', {name:'Billbook', exact:true}).click();
@@ -58,6 +76,10 @@ test('standalone workspace prints labels and reprints an invoice without saving 
  await page.setViewportSize({width:272, height:800});
  await page.emulateMedia({media:'print'});
  const receipt = page.locator('#printout .thermal');
+ const thermalLogo = receipt.getByAltText('VM Enterprises bill logo');
+ await expect(thermalLogo).toBeVisible();
+ expect(await thermalLogo.evaluate(img => ({position:img.parentElement.firstElementChild === img, width:img.getBoundingClientRect().width})))
+  .toEqual({position:true, width:272});
  await expect(receipt.locator('.thermal-item')).toContainText('Test product');
  await expect(receipt.locator('.thermal-item')).toContainText('MRP ₹150.00');
  await expect(receipt.locator('.thermal-item')).toContainText('Selling price ₹100.00 / unit');

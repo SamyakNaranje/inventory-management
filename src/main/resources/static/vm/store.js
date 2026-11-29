@@ -15,6 +15,12 @@ const repository = {
     }
 };
 
+const billLogoFileLimit = 512 * 1024;
+function validBillLogo(logo) {
+    return typeof logo === "string" && logo.length <= Math.ceil(billLogoFileLimit / 3) * 4 + 32 &&
+        /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(logo);
+}
+
 const today = () => {
     const date = new Date();
     return new Date(date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -116,7 +122,8 @@ function saveDocument(state, draft, amounts = totals(draft.lines)) {
     if (type.balance !== 1 && draft.paid) throw Error("Use Payments to record a refund.");
     if (type.balance === 1 && draft.paid < amounts.total && !draft.party) throw Error("Select a party for outstanding credit.");
     const number = (state.next[draft.type] || 0) + 1;
-    const record = { ...draft, lines, warehouse, number: type.prefix + "-" + String(number).padStart(5, "0"), amounts, gst: gstBreakdown(amounts.tax, resolveGstMode(state, draft)), business: { ...state.settings } };
+    const { gstin, address, phone } = state.settings;
+    const record = { ...draft, lines, warehouse, number: type.prefix + "-" + String(number).padStart(5, "0"), amounts, gst: gstBreakdown(amounts.tax, resolveGstMode(state, draft)), business: { gstin, address, phone } };
     if (type.stock) {
         for (const line of lines) {
             moveBatches(state, warehouse, line.batches, type.stock);

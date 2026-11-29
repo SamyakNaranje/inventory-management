@@ -29,6 +29,10 @@ th,td{padding:10px 7px;border-bottom:1px solid var(--line);white-space:nowrap}
 td input{min-width:5rem}
 .actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
 #printout{display:none}
+.bill-logo-preview,.receipt-logo{display:block;max-width:100%;object-fit:contain;object-position:left center}
+.bill-logo-preview{width:280px;max-height:140px;margin:0 0 12px}
+.receipt-logo{width:90mm;max-height:30mm;margin:0 0 4mm}
+.receipt.thermal .receipt-logo{width:100%;max-height:25mm;object-position:center}
 @media(max-width:760px){body{display:block}aside{padding:14px}nav{display:flex;overflow:auto;margin-top:10px}main{padding:16px}}
 .receipt.thermal{overflow-wrap:anywhere;line-height:1.35}
 .thermal-items{border-top:1px solid #bbb}

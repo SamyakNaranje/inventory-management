@@ -514,6 +514,12 @@ function renderSettings() {
         select("Label size", "labelSize", option("50x30", "50 × 30 mm") + option("58x40", "58 × 40 mm")) +
         select("Receipt paper", "paper", option("A4", "A4") + option("80mm", "80 mm thermal")), "Save settings") +
         '<p>Choose the matching paper size in the printer dialog. Match the selected label size to your label roll. For barcode scanners, enable keyboard mode with an Enter suffix.</p>') +
+        card("Bill logo",
+            (validBillLogo(state.settings.billLogo) ?
+                `<img class="bill-logo-preview" src="${escapeHTML(state.settings.billLogo)}" alt="Current bill logo">` : "") +
+            form("upload-bill-logo", field("Logo image", "logo", 'accept="image/png,image/jpeg,image/webp" required', "file"), "Save bill logo") +
+            '<p>PNG, JPEG or WebP, up to 512 KB.</p>' +
+            (validBillLogo(state.settings.billLogo) ? button("remove-bill-logo", "", "Remove logo") : "")) +
         card("Connected Devices",
             '<div id="printer-status" role="status"></div><div id="scanner-status" role="status"></div>' +
             '<div class="actions">' + button("refresh-devices", "", "Refresh devices") +
@@ -535,6 +541,37 @@ function renderSettings() {
     panel.querySelector('[name="labelSize"]').value = state.settings.labelSize || "50x30";
     showRecentScan();
     refreshDevices();
+}
+async function saveBillLogo(formElement, file) {
+    const save = formElement.querySelector("button");
+    save.disabled = true;
+    try {
+        if (!file?.size || file.size > billLogoFileLimit || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+            throw Error("Choose a PNG, JPEG or WebP image up to 512 KB.");
+        }
+        const logo = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(Error("Could not read the logo."));
+            reader.readAsDataURL(file);
+        });
+        if (!validBillLogo(logo)) throw Error("Invalid logo file.");
+        const image = new Image();
+        image.src = logo;
+        try {
+            await image.decode();
+        } catch {
+            throw Error("That file could not be opened as an image.");
+        }
+        if (!formElement.isConnected) return;
+        mutate(next => { next.settings.billLogo = logo; });
+        render();
+        note("Bill logo saved.");
+    } catch (error) {
+        if (formElement.isConnected) note(error.message);
+    } finally {
+        save.disabled = false;
+    }
 }
 let recentScan;
 let deviceRequest;
@@ -664,7 +701,8 @@ panel.addEventListener("submit", event => {
                 recordScan(data.code.trim());
                 event.target.reset();
                 return;
-            case "settings": mutate(next => { next.settings = data; }); break;
+            case "upload-bill-logo": saveBillLogo(event.target, event.target.elements.logo.files[0]); return;
+            case "settings": mutate(next => { next.settings = { ...next.settings, ...data }; }); break;
             default: return;
         }
         render();
@@ -735,8 +773,15 @@ panel.addEventListener("change", event => {
 });
 
 function printDocument(html) {
-    $("#printout").innerHTML = html;
-    window.print();
+    const printout = $("#printout");
+    printout.innerHTML = html;
+    const logo = printout.querySelector(".receipt-logo");
+    if (!logo || logo.complete) {
+        window.print();
+    } else {
+        const printWhenReady = () => { if (logo.isConnected) window.print(); };
+        logo.decode().then(printWhenReady, printWhenReady);
+    }
 }
 function printedSerials(line) {
     const codes = line.serialNumbers || (line.serials || []).map(serial => state.serials?.find(entry => entry.id === serial)?.code).filter(Boolean);
@@ -770,8 +815,11 @@ function receiptLines(lines, thermal, type) {
 function receiptMarkup(record) {
     const { amounts } = record;
     const thermal = state.settings.paper === "80mm";
+    const heading = validBillLogo(state.settings.billLogo)
+        ? `<img class="receipt-logo" src="${escapeHTML(state.settings.billLogo)}" alt="VM Enterprises bill logo">`
+        : "<h2>VM Enterprises</h2>";
     return `<article class="receipt ${thermal ? "thermal" : ""}">
-        <h2>VM Enterprises</h2><p>${escapeHTML(record.business.address)}<br>${record.business.gstin ? "GSTIN " + escapeHTML(record.business.gstin) : ""} ${escapeHTML(record.business.phone)}</p>
+        ${heading}<p>${escapeHTML(record.business.address)}<br>${record.business.gstin ? "GSTIN " + escapeHTML(record.business.gstin) : ""} ${escapeHTML(record.business.phone)}</p>
         <h3>${documentTypes[record.type].title} ${escapeHTML(record.number)}</h3>
         <p>${escapeHTML(record.date)} · ${escapeHTML(record.partyName || "Walk-in")} ${escapeHTML(record.partyGstin || "")}<br>${escapeHTML(record.partyAddress)}</p>
         ${receiptLines(record.lines, thermal, record.type)}
@@ -1052,6 +1100,11 @@ panel.addEventListener("click", event => {
             case "test-printer":
                 printDocument(`<article class="receipt ${state.settings.paper === "80mm" ? "thermal" : ""}">
                     <h2>VM Enterprises</h2><p>Printer test · ${escapeHTML(state.settings.paper)}</p></article>`);
+                break;
+            case "remove-bill-logo":
+                mutate(next => { delete next.settings.billLogo; });
+                render();
+                note("Bill logo removed.");
                 break;
             case "software-update": updateSoftware(trigger); break;
         }

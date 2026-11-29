@@ -254,3 +254,5 @@ The standalone workspace assigns local numbers such as `INV-00001` and supports 
 In **Settings → Connected Devices**, use **Test print** to choose a printer in the browser print dialog and send a sample receipt without issuing a bill. When the Spring app runs on the same computer, the section refreshes its OS printer queues while open and lists Linux barcode scanners identifiable by their input-device names. A listed printer queue indicates an installed OS printer rather than a verified physical connection.
 
 For USB or Bluetooth scanners in keyboard (HID) mode, configure the scanner to append Enter. **Test scan** displays the latest input without creating a bill. This also works in the standalone workspace and when the Spring server is remote. The browser print dialog shows client-side printers when using a remote server.
+
+Upload a PNG, JPEG or WebP in **Settings → Bill logo** to print it at the top of A4 and 80 mm bills, including reprints. The logo is saved in this browser and included in its workspace backup. Use **Remove logo** to restore the text heading.
