@@ -1,6 +1,9 @@
 # Inventory Management — Smart Billing POS
 
-**Status: initial MVC scaffold; build verification pending.**
+**Status: MVC scaffold, catalog migration and responsive UI preview added; build verification pending.**
+
+## Reference baseline
+myBillBook official inventory documentation: https://mybillbook.in/s/features/inventory/ — plan alternate units, batch/expiry, serial tracking, low-stock thresholds, valuation and configurable multi-item barcode printing. These are not implemented yet.
 
 ## Scope
 Retail POS for desktop and mobile: admin/cashier, products, pricing, barcode labels, stock, purchases, sales, GST/non-GST invoices, payments, returns, accounting and reports.
@@ -34,6 +37,9 @@ users, roles, products, categories, barcodes, price_history, batches, stock_move
 src/main/java/.../{controller,service,repository,model,dto,security,config,exception,printer,barcode}
 src/main/resources/{templates,static,db/migration}
 src/test; pom.xml; Dockerfile; compose.yaml; .github/workflows.
+
+## Database setup (verification pending)
+Set DB_PASSWORD in your shell, run `docker compose up -d db`, then `mvn verify` and `mvn spring-boot:run`. Flyway creates the catalog schema. Do not expose the application publicly before authentication is implemented.
 
 ## Setup and testing (planned)
 Java 21, Maven, PostgreSQL. Configure database credentials through environment variables. After scaffold exists: `mvn verify`, `mvn spring-boot:run`. Docker Compose and CI instructions will be verified when implemented. Test role boundaries, concurrent stock deductions, price snapshots, tax rounding, duplicate checkout, returns, offline retries and physical printing.
