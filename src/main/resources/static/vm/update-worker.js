@@ -84,7 +84,8 @@ async function installVersion(request, clientId) {
             if (!remote.ok) throw Error("Could not download all workspace files. Try again later.");
             const bytes = await remote.arrayBuffer();
             if (!bytes.byteLength || bytes.byteLength > 1024 * 1024) throw Error("GitHub returned an invalid workspace file.");
-            if (file === "index.html" && !new TextDecoder().decode(bytes).includes("<title>VM Enterprises</title>")) {
+            const marker = { "index.html": "<title>VM Enterprises</title>", "app.js": '"software-update"' }[file];
+            if (marker && !new TextDecoder().decode(bytes).includes(marker)) {
                 throw Error("GitHub returned an incompatible workspace.");
             }
             await stage.put(new URL(file, scope).href, new Response(bytes, { headers: { "Content-Type": type + "; charset=utf-8" } }));
