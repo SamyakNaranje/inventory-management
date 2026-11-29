@@ -23,6 +23,8 @@ let editing = "";
 let dateFrom = "";
 let dateTo = "";
 let transferPreview;
+let updateInProgress = false;
+const updateNoticeKey = "vm-enterprises.update-notice";
 function note(message) { $("#notice").textContent = message; }
 function mutate(callback) {
     const next = repository.read();
@@ -406,10 +408,17 @@ function renderSettings() {
         select("Label size", "labelSize", option("50x30", "50 × 30 mm") + option("58x40", "58 × 40 mm")) +
         select("Receipt paper", "paper", option("A4", "A4") + option("80mm", "80 mm thermal")), "Save settings") +
         '<p>Choose the matching paper size in the printer dialog. Match the selected label size to your label roll. For barcode scanners, enable keyboard mode with an Enter suffix.</p>') +
+        card("Software update", '<p>Check GitHub for a new VM Enterprises version.</p>' +
+            button("software-update", "", "Update") + '<p id="update-status" role="status"></p>') +
         card("Local data backup", '<p>Export the saved data from this browser, including bills, stock, held carts, accounts and settings.</p>' +
             button("download-backup", "", "Download backup") +
             form("preview-restore", field("VM Enterprises backup file", "file", 'accept=".json,application/json" required', "file"), "Preview restore") +
             '<div id="transfer-preview" aria-live="polite"></div>');
+    const updated = sessionStorage.getItem(updateNoticeKey);
+    if (updated) {
+        $("#update-status").textContent = "Update installed · " + updated;
+        sessionStorage.removeItem(updateNoticeKey);
+    }
     panel.querySelector('[name="paper"]').value = state.settings.paper;
     panel.querySelector('[name="labelSize"]').value = state.settings.labelSize || "50x30";
 }
@@ -729,6 +738,78 @@ function restoreBackup() {
     note("Workspace restored.");
 }
 
+function workerMessage(worker, action, version) {
+    return new Promise((resolve, reject) => {
+        const channel = new MessageChannel();
+        const finish = callback => value => {
+            clearTimeout(timer);
+            channel.port1.close();
+            callback(value);
+        };
+        const timer = setTimeout(finish(reject), 55000, Error("Update timed out. Try again."));
+        channel.port1.onmessage = ({ data }) => data.error ? finish(reject)(Error(data.error)) : finish(resolve)(data.value);
+        worker.postMessage({ action, version }, [channel.port2]);
+    });
+}
+
+async function showJavaRelease(status) {
+    const releasePage = "https://github.com/SamyakNaranje/inventory-management/releases";
+    const response = await fetch("https://api.github.com/repos/SamyakNaranje/inventory-management/releases/latest",
+        { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(12000) });
+    if (!response.ok && response.status !== 404) throw Error("GitHub could not check for releases. Try again later.");
+    const release = response.ok ? await response.json() : null;
+    status.textContent = release ? "Latest Java release: " + release.tag_name + ". Install it on the server. " :
+        "There is no published Java release yet. ";
+    const link = document.createElement("a");
+    link.href = releasePage;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "GitHub releases";
+    status.append(link);
+}
+
+async function updateSoftware(trigger) {
+    if (updateInProgress) return;
+    const status = $("#update-status");
+    updateInProgress = true;
+    trigger.disabled = true;
+    status.textContent = "Checking GitHub…";
+    try {
+        if (location.pathname.startsWith("/vm/")) {
+            await showJavaRelease(status);
+            return;
+        }
+        if (!navigator.serviceWorker) throw Error("Updates require HTTPS or a localhost workspace.");
+        if (checkoutInProgress || Object.values(drafts).some(draft => draft.lines.length)) {
+            throw Error("Save or hold any open carts before updating.");
+        }
+        await navigator.serviceWorker.register("./update-worker.js");
+        const { active } = await navigator.serviceWorker.ready;
+        const { latest, installed } = await workerMessage(active, "check");
+        if (!latest) {
+            status.textContent = "Up to date · " + installed.sha.slice(0, 7);
+            return;
+        }
+        if (!trigger.isConnected || !confirm("Install verified GitHub build " + latest.sha.slice(0, 7) + "?")) {
+            status.textContent = "Update cancelled.";
+            return;
+        }
+        status.textContent = "Downloading and installing update…";
+        const version = await workerMessage(active, "install", latest);
+        if (trigger.isConnected && !checkoutInProgress && !Object.values(drafts).some(draft => draft.lines.length)) {
+            sessionStorage.setItem(updateNoticeKey, version.sha.slice(0, 7));
+            location.reload();
+        } else {
+            note("Updated to " + version.sha.slice(0, 7) + ". Reload the workspace after saving your work.");
+        }
+    } catch (error) {
+        status.textContent = error.message;
+    } finally {
+        updateInProgress = false;
+        trigger.disabled = false;
+    }
+}
+
 panel.addEventListener("click", event => {
     const trigger = event.target.closest("[data-action]");
     if (!trigger) return;
@@ -774,6 +855,7 @@ panel.addEventListener("click", event => {
             case "commit-import": commitItemImport(); break;
             case "download-backup": downloadFile("vm-enterprises-backup-" + today() + ".json", makeBackup(repository.read()), "application/json"); break;
             case "restore-backup": restoreBackup(); break;
+            case "software-update": updateSoftware(trigger); break;
         }
     });
 });
