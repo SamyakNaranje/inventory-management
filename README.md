@@ -183,3 +183,11 @@ curl -b cookies.txt -H "X-CSRF-TOKEN: $CSRF" -H 'Idempotency-Key: example-unique
 curl -b cookies.txt "$BASE/api/invoices/1/pdf" -o invoice.pdf
 curl -b cookies.txt "$BASE/api/reports/sales"
 ```
+
+## Phase 8 dashboard
+Authenticated business selector and scoped dashboard API. Sales totals use posted gross sales, not net returns; stock value uses current purchase price, not historical costing. Reporting timezone is Asia/Kolkata. Cashiers receive sales total only. Admin receives purchases, stock value, low stock, daily sales and recent sales. Profit, receivables, supplier outstanding, expiry and chart visualization remain pending. Build and integration verification pending.
+
+```bash
+curl -b cookies.txt http://localhost:8080/api/v1/dashboard/businesses
+curl -b cookies.txt http://localhost:8080/api/v1/businesses/1/dashboard
+```
