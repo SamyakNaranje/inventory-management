@@ -61,13 +61,16 @@ function saveDocument(state, draft, amounts = totals(draft.lines)) {
     if (draft.party && !state.parties.some(party => party.id === draft.party)) throw Error("Select a valid party.");
     const original = state.documents.find(document => document.id === draft.original && document.type === type.original);
     if (type.original && (!original || original.party !== draft.party)) throw Error("Select the original bill.");
+    const warehouse = original ? original.warehouse || mainWarehouse.id : draft.warehouse || mainWarehouse.id;
+    requireWarehouse(state, warehouse);
     const seen = new Set();
+    const lines = [];
     for (const line of draft.lines) {
         if (seen.has(line.item) || line.qty <= 0) throw Error("Enter a positive quantity for each item.");
         seen.add(line.item);
         const item = state.items.find(product => product.id === line.item);
         if (!item) throw Error("An item is no longer available.");
-        if (type.stock < 0 && item.stock < line.qty) throw Error("Insufficient stock for " + item.name + ".");
+        if (type.stock < 0 && stockAt(item, warehouse) < line.qty) throw Error("Insufficient stock for " + item.name + " in the selected warehouse.");
         if (["sale", "quotation"].includes(draft.type) && line.mrp &&
             Math.round(line.price * (10000 - line.discount) / 10000 * (10000 + line.tax) / 10000) > line.mrp) {
             throw Error("Selling price including GST exceeds MRP for " + line.name + ".");
@@ -79,6 +82,11 @@ function saveDocument(state, draft, amounts = totals(draft.lines)) {
                 .reduce((sum, entry) => sum + entry.qty, 0);
             if (!source || line.qty + returned > source.qty) throw Error("Return quantity exceeds the remaining original quantity.");
         }
+        const batches = draft.type === "sale" ? issuedBatches(state, item, warehouse, line.qty,
+            { expiresBefore: [today(), draft.date].sort().at(-1) }) :
+            draft.type === "purchaseReturn" ? issuedBatches(state, item, warehouse, line.qty, { unassignedOnly: true }) :
+            draft.type === "saleReturn" ? returnedBatches(state, original, line) : [];
+        lines.push({ ...line, batches });
     }
     if (draft.convertedFrom) {
         const source = state.documents.find(entry => entry.id === draft.convertedFrom);
@@ -90,8 +98,13 @@ function saveDocument(state, draft, amounts = totals(draft.lines)) {
     if (type.balance !== 1 && draft.paid) throw Error("Use Payments to record a refund.");
     if (type.balance === 1 && draft.paid < amounts.total && !draft.party) throw Error("Select a party for outstanding credit.");
     const number = (state.next[draft.type] || 0) + 1;
-    const record = { ...draft, number: type.prefix + "-" + String(number).padStart(5, "0"), amounts, business: { ...state.settings } };
-    for (const line of draft.lines) state.items.find(item => item.id === line.item).stock += type.stock * line.qty;
+    const record = { ...draft, lines, warehouse, number: type.prefix + "-" + String(number).padStart(5, "0"), amounts, gst: gstBreakdown(amounts.tax, resolveGstMode(state, draft)), business: { ...state.settings } };
+    if (type.stock) {
+        for (const line of lines) {
+            moveBatches(state, warehouse, line.batches, type.stock);
+            moveStock(state.items.find(item => item.id === line.item), warehouse, type.stock * line.qty);
+        }
+    }
     state.next[draft.type] = number;
     state.documents.unshift(record);
     return record;
@@ -113,10 +126,15 @@ function adjustStock(state, adjustment) {
     const item = state.items.find(entry => entry.id === adjustment.item);
     if (!item) throw Error("Select an inventory item.");
     if (!adjustment.qty || !adjustment.reason) throw Error("Enter a nonzero quantity and a reason.");
-    const remaining = item.stock + adjustment.qty;
+    const warehouse = adjustment.warehouse || mainWarehouse.id;
+    requireWarehouse(state, warehouse);
+    const before = stockAt(item, warehouse);
+    const remaining = before + adjustment.qty;
     if (remaining < 0) throw Error("This adjustment exceeds available stock.");
-    (state.adjustments ||= []).unshift({ ...adjustment, id: id(), name: item.name, before: item.stock, after: remaining });
-    item.stock = remaining;
+    const batches = adjustment.qty < 0 ? issuedBatches(state, item, warehouse, -adjustment.qty) : [];
+    (state.adjustments ||= []).unshift({ ...adjustment, warehouse, batches, id: id(), name: item.name, before, after: remaining });
+    moveBatches(state, warehouse, batches, -1);
+    moveStock(item, warehouse, adjustment.qty);
 }
 
 function cashEntries(state) {
@@ -147,9 +165,14 @@ function createCatalogItem(data, barcodes, previous) {
     }
     if (!/^[!-~]{1,20}$/.test(barcode)) throw Error("Use 1 to 20 printable barcode characters without spaces.");
     if (barcodes.has(barcode)) throw Error("This barcode already belongs to an item.");
+    const altUnit = (data.altUnit || "").trim();
+    const altFactor = data.altFactor ? quantity(data.altFactor) : 0;
+    if (altUnit.length > 30 || Boolean(altUnit) !== Boolean(altFactor)) {
+        throw Error("Enter both an alternate unit and its positive conversion, or leave both blank.");
+    }
     const item = {
         id: previous?.id || id(), name: data.name.trim(), barcode, category: data.category.trim(),
-        unit: data.unit.trim() || "pcs", hsn: data.hsn.trim(), price: paise(data.price, "sale price"),
+        unit: data.unit.trim() || "pcs", altUnit, altFactor, hsn: data.hsn.trim(), price: paise(data.price, "sale price"),
         mrp: paise(data.mrp, "MRP"), cost: paise(data.cost, "purchase cost"),
         tax: decimal(data.tax, "GST rate", 2, 100), low: quantity(data.low), stock: previous?.stock ?? quantity(data.stock)
     };
@@ -160,4 +183,156 @@ function createCatalogItem(data, barcodes, previous) {
     }
     barcodes.add(barcode);
     return item;
+}
+
+const gstModes = ["auto", "local", "interstate", "unclassified"];
+function gstBreakdown(amount, mode) {
+    const cgst = mode === "local" ? Math.floor(amount / 2) : 0;
+    return {
+        mode, cgst, sgst: mode === "local" ? amount - cgst : 0,
+        igst: mode === "interstate" ? amount : 0,
+        unclassified: mode === "unclassified" ? amount : 0
+    };
+}
+
+function resolveGstMode(state, draft) {
+    if (documentTypes[draft.type].original && draft.original) {
+        return state.documents.find(entry => entry.id === draft.original)?.gst?.mode || "unclassified";
+    }
+    if (gstModes.includes(draft.gstMode) && draft.gstMode !== "auto") return draft.gstMode;
+    const party = state.parties.find(entry => entry.id === draft.party);
+    const stateCode = gstin => /^\d{2}[A-Z0-9]{13}$/i.test(gstin || "") ? gstin.slice(0, 2) : "";
+    const businessCode = stateCode(state.settings.gstin);
+    const partyCode = stateCode(party?.gstin);
+    if (!businessCode || !partyCode) return "unclassified";
+    return businessCode === partyCode ? "local" : "interstate";
+}
+
+function gstRegister(documents) {
+    return documents.filter(entry => ["sale", "saleReturn", "purchase", "purchaseReturn"].includes(entry.type))
+        .map(entry => ({ entry, tax: entry.gst || gstBreakdown(entry.amounts.tax, "unclassified"),
+            sign: documentTypes[entry.type].balance }));
+}
+
+const mainWarehouse = { id: "main", name: "Main warehouse" };
+function warehouses(state) {
+    return [mainWarehouse, ...(state.warehouses || [])];
+}
+function requireWarehouse(state, warehouse) {
+    const selected = warehouses(state).find(entry => entry.id === warehouse);
+    if (!selected) throw Error("Select a valid warehouse.");
+    return selected;
+}
+function stockAt(item, warehouse) {
+    return item.warehouseStock ? item.warehouseStock[warehouse] ?? 0 : warehouse === mainWarehouse.id ? item.stock : 0;
+}
+function moveStock(item, warehouse, change) {
+    const before = stockAt(item, warehouse);
+    (item.warehouseStock ||= { [mainWarehouse.id]: item.stock })[warehouse] = before + change;
+    item.stock += change;
+}
+function addWarehouse(state, name) {
+    if (!name || name.length > 80) throw Error("Enter a warehouse name of up to 80 characters.");
+    if (warehouses(state).some(entry => entry.name.toLowerCase() === name.toLowerCase())) {
+        throw Error("A warehouse already uses that name.");
+    }
+    (state.warehouses ||= []).push({ id: id(), name });
+}
+function transferStock(state, transfer) {
+    requireWarehouse(state, transfer.from);
+    requireWarehouse(state, transfer.to);
+    if (transfer.from === transfer.to) throw Error("Choose two different warehouses.");
+    const item = state.items.find(entry => entry.id === transfer.item);
+    if (!item || transfer.qty <= 0) throw Error("Choose an item and a positive quantity.");
+    if (stockAt(item, transfer.from) < transfer.qty) throw Error("Insufficient stock in the source warehouse.");
+    const batches = issuedBatches(state, item, transfer.from, transfer.qty);
+    moveBatches(state, transfer.from, batches, -1);
+    moveBatches(state, transfer.to, batches, 1);
+    moveStock(item, transfer.from, -transfer.qty);
+    moveStock(item, transfer.to, transfer.qty);
+    (state.transfers ||= []).unshift({ ...transfer, batches, id: id(), name: item.name });
+}
+
+function documentBalance(state, document) {
+    const settlements = state.payments.filter(payment => payment.document === document.id)
+        .reduce((sum, payment) => sum + payment.amount, 0);
+    const returns = state.documents.filter(entry => entry.original === document.id)
+        .reduce((sum, entry) => sum + entry.amounts.total, 0);
+    return document.amounts.total - document.paid - settlements - returns;
+}
+
+function recordPayment(state, payment) {
+    if (!state.parties.some(party => party.id === payment.party)) throw Error("Select a party.");
+    if (payment.document) {
+        const document = state.documents.find(entry => entry.id === payment.document);
+        const expected = payment.side === "customer" ? "sale" : "purchase";
+        if (payment.refund || document?.type !== expected || document.party !== payment.party) {
+            throw Error("Choose an outstanding bill for the selected party.");
+        }
+        if (payment.amount > documentBalance(state, document)) throw Error("Payment exceeds the remaining bill balance.");
+    }
+    state.payments.unshift(payment);
+}
+
+function batchesAt(state, item, warehouse) {
+    return (state.batches || []).filter(batch => batch.item === item.id && batch.stock[warehouse] > 0);
+}
+function unassignedStock(state, item, warehouse) {
+    return stockAt(item, warehouse) - batchesAt(state, item, warehouse).reduce((sum, batch) => sum + batch.stock[warehouse], 0);
+}
+function assignBatch(state, data) {
+    requireWarehouse(state, data.warehouse);
+    const item = state.items.find(entry => entry.id === data.item);
+    if (!item || !data.number || data.number.length > 60 || !/^\d{4}-\d{2}-\d{2}$/.test(data.expiry) ||
+        !Number.isSafeInteger(data.qty) || data.qty <= 0) throw Error("Enter an item, batch number, expiry and positive quantity.");
+    if (unassignedStock(state, item, data.warehouse) < data.qty) throw Error("Not enough stock without a batch at this warehouse.");
+    const batches = state.batches ||= [];
+    let batch = batches.find(entry => entry.item === item.id && entry.number.toLowerCase() === data.number.toLowerCase());
+    if (batch && batch.expiry !== data.expiry) throw Error("A batch for this item already uses that number with a different expiry.");
+    if (!batch) {
+        batch = { id: id(), item: item.id, number: data.number, expiry: data.expiry, stock: {} };
+        batches.push(batch);
+    }
+    batch.stock[data.warehouse] = (batch.stock[data.warehouse] || 0) + data.qty;
+}
+
+function issuedBatches(state, item, warehouse, qty, { expiresBefore, unassignedOnly } = {}) {
+    const result = [];
+    let remaining = qty;
+    const batches = unassignedOnly ? [] : batchesAt(state, item, warehouse)
+        .filter(batch => !expiresBefore || batch.expiry >= expiresBefore)
+        .sort((a, b) => a.expiry.localeCompare(b.expiry));
+    for (const batch of batches) {
+        const used = Math.min(remaining, batch.stock[warehouse]);
+        if (used) result.push({ batch: batch.id, qty: used });
+        remaining -= used;
+        if (!remaining) break;
+    }
+    if (remaining > unassignedStock(state, item, warehouse)) {
+        throw Error("Insufficient " + (unassignedOnly ? "unassigned" : expiresBefore ? "sellable" : "available") + " stock for " + item.name + ".");
+    }
+    return result;
+}
+
+function returnedBatches(state, original, line) {
+    const source = original.lines.find(entry => entry.item === line.item);
+    const alreadyReturned = state.documents.filter(entry => entry.original === original.id)
+        .flatMap(entry => entry.lines).filter(entry => entry.item === line.item).flatMap(entry => entry.batches || []);
+    let remaining = line.qty;
+    const result = [];
+    for (const allocation of source.batches || []) {
+        const returned = alreadyReturned.filter(entry => entry.batch === allocation.batch).reduce((sum, entry) => sum + entry.qty, 0);
+        const qty = Math.min(remaining, Math.max(0, allocation.qty - returned));
+        if (qty > 0) result.push({ batch: allocation.batch, qty });
+        remaining -= qty;
+        if (!remaining) break;
+    }
+    return result;
+}
+
+function moveBatches(state, warehouse, allocations, direction) {
+    for (const allocation of allocations) {
+        const batch = state.batches.find(entry => entry.id === allocation.batch);
+        batch.stock[warehouse] = (batch.stock[warehouse] || 0) + direction * allocation.qty;
+    }
 }
