@@ -225,3 +225,10 @@ In **Items**, download the CSV template and replace its example row with your pr
 In **Settings**, download a JSON backup of the current browser workspace. To restore it on this or another browser, preview the file and confirm replacement. Restoring replaces the saved workspace and clears unsaved carts. Download the current workspace first if you need to keep it.
 
 Run the data-transfer tests with `node ui-tests/data-transfer-check.cjs`.
+
+### Warehouse stock, batches and tax
+
+- In **Stock**, add warehouses and transfer quantities between them. Existing opening stock stays in Main warehouse. A sale uses the selected warehouse, and a return uses the original bill's warehouse. Stock and pricing use base units. To add a pack on a bill, configure the alternate unit and quantity per pack in **Items** and choose **Alternate unit** when adding the item.
+- After receiving goods, assign existing unassigned stock to a batch and set the expiry date in **Stock**. Sales consume eligible batches in expiry order, then unassigned stock. Transfers carry batch quantities between warehouses. Purchase returns use unassigned stock from the original warehouse. **Reports** lists expired batches and batches due within 30 days.
+- Choose the GST treatment on each bill. Auto uses the state prefixes of both GSTINs when present. Review that selection against the actual place of supply and override it when necessary. Older documents and incomplete GSTIN pairs appear as unclassified. Returns inherit the original treatment. The GST register shows purchases and sales separately with signed return entries. Spring MVC checkout also calculates and checks the split in Java.
+- In **Payments**, optionally apply a payment to a specific outstanding invoice or purchase bill. Reports shows document balances and separate party balances. Unallocated payments affect the party balance. Linked returns and payments adjust the corresponding document balance.
