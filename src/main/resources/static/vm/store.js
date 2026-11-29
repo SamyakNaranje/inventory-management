@@ -82,11 +82,24 @@ function saveDocument(state, draft, amounts = totals(draft.lines)) {
                 .reduce((sum, entry) => sum + entry.qty, 0);
             if (!source || line.qty + returned > source.qty) throw Error("Return quantity exceeds the remaining original quantity.");
         }
-        const batches = draft.type === "sale" ? issuedBatches(state, item, warehouse, line.qty,
+        const serials = draft.type === "sale" ? selectSerials(state, item, line.serialCodes, serial => serial.warehouse === warehouse) :
+            draft.type === "saleReturn" ? selectSerials(state, item, line.serialCodes, serial => serial.soldBy === original.id) : [];
+        const nonSerialQty = line.qty - serials.length * 1000;
+        if (nonSerialQty < 0) throw Error("Serial count exceeds the line quantity.");
+        if (draft.type === "saleReturn") {
+            const source = original.lines.find(entry => entry.item === item.id);
+            const returned = state.documents.filter(entry => entry.original === original.id).flatMap(entry => entry.lines)
+                .filter(entry => entry.item === item.id).reduce((sum, entry) => sum + entry.qty - (entry.serials?.length || 0) * 1000, 0);
+            if (nonSerialQty + returned > source.qty - (source.serials?.length || 0) * 1000) {
+                throw Error("Select the original serial numbers for the returned units.");
+            }
+        }
+        const batches = draft.type === "sale" ? issuedBatches(state, item, warehouse, nonSerialQty,
             { expiresBefore: [today(), draft.date].sort().at(-1) }) :
             draft.type === "purchaseReturn" ? issuedBatches(state, item, warehouse, line.qty, { unassignedOnly: true }) :
-            draft.type === "saleReturn" ? returnedBatches(state, original, line) : [];
-        lines.push({ ...line, batches });
+            draft.type === "saleReturn" ? returnedBatches(state, original, { ...line, qty: nonSerialQty }) : [];
+        const { serialCodes, ...snapshot } = line;
+        lines.push({ ...snapshot, batches, serials: serials.map(serial => serial.id) });
     }
     if (draft.convertedFrom) {
         const source = state.documents.find(entry => entry.id === draft.convertedFrom);
@@ -102,6 +115,8 @@ function saveDocument(state, draft, amounts = totals(draft.lines)) {
     if (type.stock) {
         for (const line of lines) {
             moveBatches(state, warehouse, line.batches, type.stock);
+            setSerialLocation(state, line.serials, draft.type === "sale" ? "" : warehouse,
+                draft.type === "sale" ? draft.id : undefined);
             moveStock(state.items.find(item => item.id === line.item), warehouse, type.stock * line.qty);
         }
     }
@@ -245,12 +260,16 @@ function transferStock(state, transfer) {
     const item = state.items.find(entry => entry.id === transfer.item);
     if (!item || transfer.qty <= 0) throw Error("Choose an item and a positive quantity.");
     if (stockAt(item, transfer.from) < transfer.qty) throw Error("Insufficient stock in the source warehouse.");
-    const batches = issuedBatches(state, item, transfer.from, transfer.qty);
+    const serials = selectSerials(state, item, transfer.serialCodes, serial => serial.warehouse === transfer.from).map(serial => serial.id);
+    const nonSerialQty = transfer.qty - serials.length * 1000;
+    if (nonSerialQty < 0) throw Error("Serial count exceeds the transfer quantity.");
+    const batches = issuedBatches(state, item, transfer.from, nonSerialQty);
+    setSerialLocation(state, serials, transfer.to);
     moveBatches(state, transfer.from, batches, -1);
     moveBatches(state, transfer.to, batches, 1);
     moveStock(item, transfer.from, -transfer.qty);
     moveStock(item, transfer.to, transfer.qty);
-    (state.transfers ||= []).unshift({ ...transfer, batches, id: id(), name: item.name });
+    (state.transfers ||= []).unshift({ ...transfer, batches, serials, id: id(), name: item.name });
 }
 
 function documentBalance(state, document) {
@@ -278,7 +297,8 @@ function batchesAt(state, item, warehouse) {
     return (state.batches || []).filter(batch => batch.item === item.id && batch.stock[warehouse] > 0);
 }
 function unassignedStock(state, item, warehouse) {
-    return stockAt(item, warehouse) - batchesAt(state, item, warehouse).reduce((sum, batch) => sum + batch.stock[warehouse], 0);
+    const tracked = (state.serials || []).filter(entry => entry.item === item.id && entry.warehouse === warehouse).length * 1000;
+    return stockAt(item, warehouse) - tracked - batchesAt(state, item, warehouse).reduce((sum, batch) => sum + batch.stock[warehouse], 0);
 }
 function assignBatch(state, data) {
     requireWarehouse(state, data.warehouse);
@@ -334,5 +354,35 @@ function moveBatches(state, warehouse, allocations, direction) {
     for (const allocation of allocations) {
         const batch = state.batches.find(entry => entry.id === allocation.batch);
         batch.stock[warehouse] = (batch.stock[warehouse] || 0) + direction * allocation.qty;
+    }
+}
+
+function registerSerial(state, data) {
+    requireWarehouse(state, data.warehouse);
+    const item = state.items.find(entry => entry.id === data.item);
+    if (!item || !data.code || data.code.length > 80 || /[,\r\n]/.test(data.code)) throw Error("Enter one valid serial number.");
+    if ((state.serials || []).some(entry => entry.item === item.id && entry.code.toLowerCase() === data.code.toLowerCase())) {
+        throw Error("That serial number is already registered for this item.");
+    }
+    if (unassignedStock(state, item, data.warehouse) < 1000) throw Error("At least one unassigned base unit is required.");
+    (state.serials ||= []).push({ id: id(), item: item.id, code: data.code, warehouse: data.warehouse });
+}
+
+function selectSerials(state, item, codes, available) {
+    const numbers = (codes || "").split(/[,\n]/).map(code => code.trim().toLowerCase()).filter(Boolean);
+    if (new Set(numbers).size !== numbers.length) throw Error("A serial number appears more than once.");
+    return numbers.map(code => {
+        const serial = (state.serials || []).find(entry => entry.item === item.id && entry.code.toLowerCase() === code && available(entry));
+        if (!serial) throw Error("Serial " + code + " is unavailable for " + item.name + ".");
+        return serial;
+    });
+}
+
+function setSerialLocation(state, serialIds, warehouse, soldBy) {
+    for (const serialId of serialIds) {
+        const serial = state.serials.find(entry => entry.id === serialId);
+        serial.warehouse = warehouse;
+        if (soldBy) serial.soldBy = soldBy;
+        else delete serial.soldBy;
     }
 }
