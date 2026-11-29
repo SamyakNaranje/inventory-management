@@ -46,7 +46,9 @@ jobs:
         with:
           node-version: '22'
       - name: Test local billing data
-        run: node ui-tests/data-transfer-check.cjs
+        run: |
+          node ui-tests/data-transfer-check.cjs
+          node ui-tests/update-worker-check.cjs
       - name: Install browser tests
         working-directory: ui-tests
         run: |
