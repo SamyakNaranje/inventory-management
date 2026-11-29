@@ -191,3 +191,13 @@ Authenticated business selector and scoped dashboard API. Sales totals use poste
 curl -b cookies.txt http://localhost:8080/api/v1/dashboard/businesses
 curl -b cookies.txt http://localhost:8080/api/v1/businesses/1/dashboard
 ```
+
+## Phase 9 — Catalog API
+Admin-only category creation/rename and product creation/update/deactivation. Members can search active products by name, SKU or barcode with category filter and pagination; cashier responses omit purchase price. Price snapshots recorded transactionally. Product images, catalog forms, inactive product listing and execution tests remain pending.
+
+```bash
+curl -b cookies.txt 'http://localhost:8080/api/v1/businesses/1/products?q=soap&page=0&size=25'
+curl -b cookies.txt http://localhost:8080/api/v1/businesses/1/categories
+curl -b cookies.txt -H 'X-CSRF-TOKEN: TOKEN' -H 'Content-Type: application/json' -d '{"name":"Grocery"}' http://localhost:8080/api/v1/businesses/1/categories
+```
+Mutating endpoints require a valid session and CSRF token. Product JSON fields: categoryId, sku, barcode, name, unit, mrp, sellingPrice, purchasePrice, hsn, taxRate, reorderLevel. PUT and DELETE /products/{id} update and deactivate respectively.
