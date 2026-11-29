@@ -10,6 +10,9 @@ myBillBook official inventory documentation: https://mybillbook.in/s/features/in
 ### Phase 5 — Responsive workspace
 Desktop sidebar, mobile scrollable bottom navigation, overview cards, quick actions and nine module previews implemented. No fabricated metrics; search is disabled until connected and create actions explicitly report unavailable. Actual CRUD, authentication and final browser testing remain pending. PostgreSQL deployment deferred until coding is complete; existing migrations retained.
 
+## Phase 3–5 verification gates
+CI now includes schema migration and negative-stock constraint tests, packaged application startup, health/status smoke checks and Playwright desktop/mobile navigation tests. CI uses disposable PostgreSQL; production database setup remains deferred. Functional module forms and real data remain later-phase work. Do not mark phases verified until CI succeeds.
+
 ## Scope
 Retail inventory and POS for desktop and mobile, inspired by myBillBook workflows, with original branding. Admin and cashier roles; Java Spring Boot MVC and PostgreSQL. Local LAN operation without internet; remote access and disconnected-device synchronization are separate capabilities.
 
