@@ -22,6 +22,7 @@ let page;
 let editing = "";
 let dateFrom = "";
 let dateTo = "";
+let transferPreview;
 function note(message) { $("#notice").textContent = message; }
 function mutate(callback) {
     const next = repository.read();
@@ -144,7 +145,11 @@ function renderItems() {
             field("Low-stock threshold", "low", `min="0" step="0.001" required ${value("low", 1000) || 'value="0"'}`, "number") +
             (product ? "" : field("Opening stock", "stock", 'min="0" step="0.001" required value="0"', "number")), "Save item") +
         (product ? button("cancel-edit", "", "Cancel") : "")) +
-        card("Inventory", field("Search items", "filter", 'id="filter"', "search") + '<div id="item-list"></div>');
+        card("Inventory", field("Search items", "filter", 'id="filter"', "search") + '<div id="item-list"></div>') +
+        card("Import items from CSV", '<p>Download the template, fill in the item rows, then preview them before adding them to inventory.</p>' +
+            button("item-template", "", "Download CSV template") +
+            form("preview-import", field("Items CSV file", "file", 'accept=".csv,text/csv" required', "file"), "Preview import") +
+            '<div id="transfer-preview" aria-live="polite"></div>');
     $("#filter").addEventListener("input", renderItemList);
     renderItemList();
 }
@@ -289,12 +294,17 @@ function renderSettings() {
         field("Phone", "phone", `value="${escapeHTML(state.settings.phone)}"`, "tel") +
         select("Label size", "labelSize", option("50x30", "50 × 30 mm") + option("58x40", "58 × 40 mm")) +
         select("Receipt paper", "paper", option("A4", "A4") + option("80mm", "80 mm thermal")), "Save settings") +
-        '<p>Choose the matching paper size in the printer dialog. Match the selected label size to your label roll. For barcode scanners, enable keyboard mode with an Enter suffix.</p>');
+        '<p>Choose the matching paper size in the printer dialog. Match the selected label size to your label roll. For barcode scanners, enable keyboard mode with an Enter suffix.</p>') +
+        card("Local data backup", '<p>Export the saved data from this browser, including bills, stock, held carts, accounts and settings.</p>' +
+            button("download-backup", "", "Download backup") +
+            form("preview-restore", field("VM Enterprises backup file", "file", 'accept=".json,application/json" required', "file"), "Preview restore") +
+            '<div id="transfer-preview" aria-live="polite"></div>');
     panel.querySelector('[name="paper"]').value = state.settings.paper;
     panel.querySelector('[name="labelSize"]').value = state.settings.labelSize || "50x30";
 }
 
 function render() {
+    transferPreview = undefined;
     state = repository.read();
     page = pages.includes(location.hash.slice(1)) ? location.hash.slice(1) : "Home";
     $("#title").textContent = page === "Home" ? "Overview" : page;
@@ -305,14 +315,8 @@ function render() {
 
 function saveItem(next, data) {
     const previous = next.items.find(item => item.id === editing);
-    const barcode = data.barcode.trim() || previous?.barcode || "VM" + id().replaceAll("-", "").slice(0, 10).toUpperCase();
-    if (!/^[!-~]{1,20}$/.test(barcode)) throw Error("Use 1 to 20 printable barcode characters without spaces.");
-    if (next.items.some(item => item.barcode === barcode && item.id !== editing)) throw Error("This barcode already belongs to an item.");
-    const item = { id: previous?.id || id(), name: data.name.trim(), barcode, category: data.category.trim(),
-        unit: data.unit.trim() || "pcs", hsn: data.hsn.trim(), price: paise(data.price), mrp: paise(data.mrp), cost: paise(data.cost),
-        tax: decimal(data.tax, "GST rate", 2, 100), low: quantity(data.low), stock: previous?.stock ?? quantity(data.stock) };
-    if (!item.name) throw Error("Enter an item name.");
-    if (item.mrp && Math.round(item.price * (10000 + item.tax) / 10000) > item.mrp) throw Error("Sale price including GST exceeds MRP.");
+    const barcodes = new Set(next.items.filter(item => item.id !== editing).map(item => item.barcode));
+    const item = createCatalogItem(data, barcodes, previous);
     if (previous) Object.assign(previous, item);
     else next.items.push(item);
 }
@@ -320,6 +324,10 @@ function saveItem(next, data) {
 panel.addEventListener("submit", event => {
     event.preventDefault();
     safe(() => {
+        if (["preview-import", "preview-restore"].includes(event.target.id)) {
+            previewTransfer(event.target);
+            return;
+        }
         const data = Object.fromEntries(new FormData(event.target));
         switch (event.target.id) {
             case "scanner": {
@@ -375,6 +383,12 @@ panel.addEventListener("input", event => {
     }
 });
 panel.addEventListener("change", event => {
+    if (event.target.name === "file") {
+        transferPreview = undefined;
+        $("#transfer-preview")?.replaceChildren();
+        note("");
+        return;
+    }
     if (!["Sales", "Purchases"].includes(page)) return;
     const input = event.target;
     const draft = getDraft();
@@ -489,12 +503,83 @@ function exportReport() {
         if ((dateFrom && entry.date < dateFrom) || (dateTo && entry.date > dateTo)) continue;
         rows.push([entry.number, entry.date, documentTypes[entry.type].title, entry.partyName, entry.amounts.net / 100, entry.amounts.tax / 100, entry.amounts.total / 100]);
     }
-    const url = URL.createObjectURL(new Blob([rows.map(row => row.map(csv).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
+    downloadFile("vm-enterprises-report.csv", rows.map(row => row.map(csv).join(",")).join("\r\n"), "text/csv");
+}
+
+function downloadFile(filename, content, type) {
+    const url = URL.createObjectURL(new Blob([content], { type: type + ";charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = "vm-enterprises-report.csv";
+    link.download = filename;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function previewTransfer(formElement) {
+    const preview = $("#transfer-preview");
+    const restore = formElement.id === "preview-restore";
+    transferPreview = undefined;
+    preview.replaceChildren();
+    const fileInput = formElement.elements.namedItem("file");
+    const file = fileInput.files[0];
+    const currentFile = () => formElement.isConnected && fileInput.files[0] === file;
+    try {
+        const limit = restore ? 16 : 2;
+        if (!file?.size || file.size > limit * 1024 * 1024) {
+            throw Error("Choose a nonempty file of up to " + limit + " MB.");
+        }
+        const text = await file.text();
+        if (!currentFile()) return;
+        const current = repository.read();
+        if (restore) {
+            const backup = readBackup(text);
+            transferPreview = { backup, baseline: JSON.stringify(current) };
+            preview.innerHTML = `<p>${backup.items.length} items · ${backup.documents.length} bills and documents · ${backup.parties.length} parties</p>
+                <p>Restoring replaces this browser’s saved workspace and clears unsaved carts. Download a backup of the current workspace first if you need to keep it.</p>
+                ${button("restore-backup", "", "Replace workspace with backup")}`;
+        } else {
+            const rows = readItemCsv(text);
+            const items = prepareItemImport(current, rows);
+            transferPreview = { rows };
+            preview.innerHTML = `<p>${items.length} items ready to add. Showing up to five items.</p>` +
+                table(["Item", "Sale price before tax", "Opening stock"], items.slice(0, 5).map(item =>
+                    [escapeHTML(item.name), money(item.price), unitText(item.stock)])) +
+                button("commit-import", "", "Add " + items.length + " items");
+        }
+        note("");
+    } catch (error) {
+        if (currentFile()) note(error.message);
+    }
+}
+
+function commitItemImport() {
+    if (!transferPreview?.rows) return;
+    const count = mutate(next => {
+        const items = prepareItemImport(next, transferPreview.rows);
+        next.items.push(...items);
+        return items.length;
+    });
+    render();
+    note(count + " items added to inventory.");
+}
+
+function restoreBackup() {
+    if (!transferPreview?.backup) return;
+    if (checkoutInProgress) throw Error("Wait for the current checkout to finish, then preview the backup again.");
+    if (JSON.stringify(repository.read()) !== transferPreview.baseline) {
+        throw Error("Workspace data changed. Preview the backup again before restoring.");
+    }
+    if (!confirm("Replace the saved workspace in this browser?")) return;
+    if (JSON.stringify(repository.read()) !== transferPreview.baseline) {
+        throw Error("Workspace data changed. Preview the backup again before restoring.");
+    }
+    repository.write(transferPreview.backup);
+    for (const key of Object.keys(drafts)) delete drafts[key];
+    editing = "";
+    dateFrom = "";
+    dateTo = "";
+    render();
+    note("Workspace restored.");
 }
 
 panel.addEventListener("click", event => {
@@ -537,6 +622,10 @@ panel.addEventListener("click", event => {
             }
             case "ledger": showLedger(value); break;
             case "export": exportReport(); break;
+            case "item-template": downloadFile("vm-enterprises-items-template.csv", itemCsvTemplate, "text/csv"); break;
+            case "commit-import": commitItemImport(); break;
+            case "download-backup": downloadFile("vm-enterprises-backup-" + today() + ".json", makeBackup(repository.read()), "application/json"); break;
+            case "restore-backup": restoreBackup(); break;
         }
     });
 });
