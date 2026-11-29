@@ -124,3 +124,29 @@ test("customer bill allocation rejects overpayment and the GST register includes
     assert.equal(run("gstRegister(state.documents).reduce((sum, row) => sum + row.tax.igst * row.sign, 0)"), 0);
     assert.equal(run("readBackup(makeBackup(state)).payments.length"), 1);
 });
+
+test("serials move between warehouses, prevent duplicate sales and follow a return", () => {
+    const run = workspace();
+    run(`const state = repository.read();
+        const [item] = prepareItemImport(state, readItemCsv(itemCsvTemplate));
+        item.stock = 1000;
+        state.items.push(item);
+        addWarehouse(state, "Outlet");
+        const outlet = state.warehouses[0].id;
+        registerSerial(state, { item: item.id, warehouse: "main", code: "SN-01" });
+        transferStock(state, { item: item.id, from: "main", to: outlet, serialCodes: "sn-01", qty: 1000, date: "2026-11-29" });
+        const line = { item: item.id, name: item.name, mrp: item.mrp, cost: item.cost, price: item.price,
+            tax: item.tax, qty: 1000, discount: 0 };
+        const draft = { id: id(), type: "sale", date: "2026-11-29", party: "", original: "", warehouse: outlet,
+            method: "Cash", lines: [line], paid: 5600 };`);
+    assert.throws(() => run("saveDocument(state, draft)"), /Insufficient sellable stock/);
+    run(`const serialLine = { ...line, serialCodes: "SN-01" };
+        const sale = saveDocument(state, { ...draft, lines: [serialLine] });
+        const returned = { ...draft, id: id(), type: "saleReturn", paid: 0, original: sale.id };`);
+    assert.equal(run("state.serials[0].soldBy === sale.id"), true);
+    assert.throws(() => run("saveDocument(state, returned)"), /Select the original serial/);
+    run("saveDocument(state, { ...returned, lines: [serialLine] });");
+    assert.equal(run("state.serials[0].warehouse === outlet"), true);
+    assert.equal(run("readBackup(makeBackup(state)).serials[0].code"), "SN-01");
+    assert.equal(run("stockAt(item, outlet)"), 1000);
+});
