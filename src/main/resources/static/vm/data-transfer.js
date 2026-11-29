@@ -122,30 +122,70 @@ function readBackup(text) {
         Object.entries(state.next).some(([key, value]) => !Object.hasOwn(documentTypes, key) || !isWhole(value))) {
         throw Error("Invalid settings or document counters in the backup.");
     }
+    const warehouseIds = recordIds(state.warehouses === undefined ? [] : state.warehouses, entry =>
+        isText(entry.name) && !!entry.name.trim(), "warehouse");
+    warehouseIds.add(mainWarehouse.id);
+    const validWarehouse = warehouse => warehouse === undefined || warehouseIds.has(warehouse);
     const codes = new Set();
     const items = recordIds(state.items, item => {
         if (!isText(item.barcode) || !/^[!-~]{1,20}$/.test(item.barcode) || codes.has(item.barcode)) return false;
         codes.add(item.barcode);
-        return [item.name, item.category, item.unit].every(isText) && !!item.name.trim() && optionalText(item.hsn) &&
+        if (item.warehouseStock !== undefined && (!isObject(item.warehouseStock) ||
+            Object.entries(item.warehouseStock).some(([key, value]) => !warehouseIds.has(key) || !isWhole(value)) ||
+            Object.values(item.warehouseStock).reduce((sum, qty) => sum + qty, 0) !== item.stock)) return false;
+        return [item.name, item.category, item.unit].every(isText) && !!item.name.trim() && optionalText(item.hsn) && optionalText(item.altUnit) &&
+            (item.altUnit ? isPositive(item.altFactor) : (item.altFactor === undefined || item.altFactor === 0)) &&
             [item.mrp, item.price, item.cost, item.tax, item.low, item.stock].every(isWhole) && item.tax <= 10000;
     }, "item");
+    const batchNumbers = new Set();
+    const allocations = new Map();
+    recordIds(state.batches === undefined ? [] : state.batches, batch => {
+        if (!items.has(batch.item) || !isText(batch.number) || !batch.number.trim() ||
+            !isDate(batch.expiry) || !isObject(batch.stock)) return false;
+        const key = batch.item + ":" + batch.number.toLowerCase();
+        if (batchNumbers.has(key)) return false;
+        batchNumbers.add(key);
+        for (const [warehouse, qty] of Object.entries(batch.stock)) {
+            if (!warehouseIds.has(warehouse) || !isWhole(qty)) return false;
+            const group = batch.item + ":" + warehouse;
+            allocations.set(group, (allocations.get(group) || 0) + qty);
+        }
+        return true;
+    }, "batch");
+    for (const item of state.items) {
+        for (const warehouse of warehouseIds) {
+            if ((allocations.get(item.id + ":" + warehouse) || 0) > stockAt(item, warehouse)) {
+                throw Error("Batch quantities exceed warehouse stock in the backup.");
+            }
+        }
+    }
+    const batchItems = new Map((state.batches || []).map(batch => [batch.id, batch.item]));
+    const validAllocations = (uses, item, qty) => uses === undefined || (Array.isArray(uses) &&
+        uses.every(entry => isObject(entry) && batchItems.get(entry.batch) === item && isPositive(entry.qty)) &&
+        new Set(uses.map(entry => entry.batch)).size === uses.length &&
+        uses.reduce((sum, entry) => sum + entry.qty, 0) <= qty);
     const parties = recordIds(state.parties, party =>
         [party.name, party.phone, party.gstin, party.address].every(isText) && !!party.name.trim(), "party");
-    const validLine = line => isObject(line) && items.has(line.item) && isText(line.name) &&
+    const validLine = (line, saved) => isObject(line) && items.has(line.item) && isText(line.name) &&
         optionalText(line.barcode) && optionalText(line.hsn) && optionalText(line.unit) && isPositive(line.qty) &&
-        [line.mrp, line.cost, line.price, line.discount, line.tax].every(isWhole) && line.discount <= 10000 && line.tax <= 10000;
-    const validDraft = entry => Object.hasOwn(documentTypes, entry.type) && isDate(entry.date) &&
+        [line.mrp, line.cost, line.price, line.discount, line.tax].every(isWhole) && line.discount <= 10000 && line.tax <= 10000 && (!saved || validAllocations(line.batches, line.item, line.qty));
+    const validDraft = (entry, saved = false) => Object.hasOwn(documentTypes, entry.type) && isDate(entry.date) && validWarehouse(entry.warehouse) &&
         (entry.party === "" || parties.has(entry.party)) && (entry.original === "" || isId(entry.original)) &&
         (entry.convertedFrom === undefined || isId(entry.convertedFrom)) &&
-        checkoutMethods.includes(entry.method) && Array.isArray(entry.lines) && entry.lines.length > 0 &&
-        entry.lines.every(validLine) && new Set(entry.lines.map(line => line.item)).size === entry.lines.length;
+        (entry.gstMode === undefined || gstModes.includes(entry.gstMode)) && checkoutMethods.includes(entry.method) && Array.isArray(entry.lines) && entry.lines.length > 0 &&
+        entry.lines.every(line => validLine(line, saved)) && new Set(entry.lines.map(line => line.item)).size === entry.lines.length;
     const documentNumbers = new Set();
     const documents = recordIds(state.documents, entry => {
-        if (!validDraft(entry) || !isWhole(entry.paid) || !validBackupSettings(entry.business) ||
+        if (!validDraft(entry, true) || !isWhole(entry.paid) || !validBackupSettings(entry.business) ||
             ![entry.partyName, entry.partyGstin, entry.partyAddress].every(optionalText) || !isObject(entry.amounts) ||
             !["net", "discount", "tax", "total", "cost"].every(key => isWhole(entry.amounts[key])) ||
             entry.amounts.net + entry.amounts.tax !== entry.amounts.total || entry.paid > entry.amounts.total ||
             !isText(entry.number) || documentNumbers.has(entry.number)) return false;
+        if (entry.gst !== undefined) {
+            if (!isObject(entry.gst) || !gstModes.slice(1).includes(entry.gst.mode)) return false;
+            const expected = gstBreakdown(entry.amounts.tax, entry.gst.mode);
+            if (["cgst", "sgst", "igst", "unclassified"].some(key => entry.gst[key] !== expected[key])) return false;
+        }
         if (entry.split != null && (!isObject(entry.split) || !["cash", "upi", "card"].every(key => isWhole(entry.split[key])) ||
             entry.split.cash + entry.split.upi + entry.split.card !== entry.paid)) return false;
         const match = entry.number.match(new RegExp("^" + documentTypes[entry.type].prefix + "-(\\d{5,})$"));
@@ -161,11 +201,16 @@ function readBackup(text) {
         [entry.cash, entry.upi, entry.card].every(optionalText), "held cart");
     recordIds(state.payments, entry => parties.has(entry.party) && isDate(entry.date) &&
         ["customer", "supplier"].includes(entry.side) && typeof entry.refund === "boolean" &&
-        paymentMethods.includes(entry.method) && isPositive(entry.amount), "payment");
+        paymentMethods.includes(entry.method) && isPositive(entry.amount) &&
+        (!entry.document || (!entry.refund && state.documents.some(document => document.id === entry.document &&
+            document.party === entry.party && document.type === (entry.side === "customer" ? "sale" : "purchase")))), "payment");
     recordIds(state.expenses, entry => isDate(entry.date) && isText(entry.description) && isText(entry.category) &&
         (entry.method === undefined || paymentMethods.includes(entry.method)) && isPositive(entry.amount), "expense");
-    recordIds(state.adjustments === undefined ? [] : state.adjustments, entry => items.has(entry.item) && isDate(entry.date) &&
+    recordIds(state.adjustments === undefined ? [] : state.adjustments, entry => items.has(entry.item) && isDate(entry.date) && validWarehouse(entry.warehouse) &&
         isText(entry.name) && isText(entry.reason) && Number.isSafeInteger(entry.qty) && entry.qty !== 0 &&
-        isWhole(entry.before) && isWhole(entry.after) && entry.before + entry.qty === entry.after, "stock adjustment");
+        isWhole(entry.before) && isWhole(entry.after) && entry.before + entry.qty === entry.after && validAllocations(entry.batches, entry.item, Math.max(0, -entry.qty)), "stock adjustment");
+    recordIds(state.transfers === undefined ? [] : state.transfers, entry => items.has(entry.item) && isDate(entry.date) &&
+        isText(entry.name) && isPositive(entry.qty) && warehouseIds.has(entry.from) && warehouseIds.has(entry.to) &&
+        entry.from !== entry.to && validAllocations(entry.batches, entry.item, entry.qty), "warehouse transfer");
     return state;
 }
