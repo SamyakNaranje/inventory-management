@@ -210,14 +210,14 @@ Run this workspace without database configuration:
 python3 -m http.server 8000 --bind 127.0.0.1 --directory src/main/resources/static/vm
 ```
 
-Open http://127.0.0.1:8000. An authenticated Spring Boot user can open the local workspace from the existing home screen via the Spring MVC route `/vm/workspace`. Both entry points serve the same view and browser-side behavior. The standalone workspace stores data in the current browser and origin through the adapter in `store.js`. Use one active tab for billing. Browser data is device-local and clearing it removes the records. Shared accounts, automatic off-device backups and database-backed transactions require server integration.
+Open http://127.0.0.1:8000. An authenticated Spring Boot user can open the local workspace from the existing home screen via the Spring MVC route `/vm/workspace`. Both entry points share the same interface. The standalone workspace stores all data in the current browser and origin through `store.js`. The Spring workspace also archives newly issued bills in PostgreSQL. Use one active tab for billing. Clearing browser storage removes local records and leaves the Spring archive available by bill number.
 
 Add an item and its manufacturer barcode in **Items**, or leave the barcode blank to generate one. In **Sales**, focus the scan field and configure the USB or wireless HID scanner to append Enter. **Billbook** can reprint a saved document without changing stock. In **Settings**, choose A4 or 80 mm receipts and match the paper size in the system print dialog. In **Items**, choose the copy count and print Code 128 labels. Settings supports 50 × 30 mm and 58 × 40 mm media. Print at actual size and test alignment and scan readability on the intended hardware.
 
 
 Use **Stock** to record manual additions or deductions with a reason and before/after quantities. In **Billbook**, open a quotation as a sales invoice or a purchase order as a purchase bill, then review and save the new document. Stock changes at checkout. **Reports** includes a date-filtered Cashbook based on recorded cash payments, the cash share of split payments, and expenses marked as cash.
 
-Checkout through the Spring MVC workspace calculates invoice totals in Java and checks that the browser preview agrees before saving. The standalone workspace calculates locally. In both modes, bill records and stock are still stored in the browser.
+Spring MVC checkout calculates invoice totals and GST in Java when saving to the archive. Standalone checkout calculates them locally. Inventory, stock and party records used by this workspace still use browser storage.
 
 
 In **Items**, download the CSV template and replace its example row with your products. Keep barcode columns as text to preserve leading zeros, and save as CSV. Prices and costs are in rupees before GST. Leave the barcode blank to generate one. Preview validates the whole file, and **Add items** appends the validated rows without updating existing items. A duplicate barcode or invalid row rejects the whole import.
