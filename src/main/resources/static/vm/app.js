@@ -749,15 +749,17 @@ function receiptItem(line) {
     return escapeHTML(line.name) + (line.hsn ? "<br><small>HSN/SAC " + escapeHTML(line.hsn) + "</small>" : "") +
         printedSerials(line);
 }
-function receiptLines(lines, thermal) {
+function receiptLines(lines, thermal, type) {
     if (thermal) {
+        const rateLabel = ["purchase", "purchaseReturn", "order"].includes(type) ? "Purchase price" : "Selling price";
         return `<div class="thermal-items">${lines.map(line => `<section class="thermal-item">
             <strong>${receiptItem(line)}</strong>
             <div class="thermal-line-total">
-                <span>${unitText(line.qty)} ${escapeHTML(line.unit)} × ${money(line.price)}</span>
-                <strong>${money(totals([line]).total)}</strong>
+                <span>Qty ${unitText(line.qty)} ${escapeHTML(line.unit)}</span>
+                <strong>Line total ${money(totals([line]).total)}</strong>
             </div>
-            <small class="thermal-item-details">MRP ${money(line.mrp)} · Discount ${line.discount / 100}% · GST ${line.tax / 100}%</small>
+            <small class="thermal-item-details">MRP ${money(line.mrp)} · ${rateLabel} ${money(line.price)} / unit</small>
+            <small class="thermal-item-details">Discount ${line.discount / 100}% · GST ${line.tax / 100}%</small>
         </section>`).join("")}</div>`;
     }
     return table(["Item", "Qty", "MRP", "Rate", "Disc.", "GST", "Total"], lines.map(line => [
@@ -772,7 +774,7 @@ function receiptMarkup(record) {
         <h2>VM Enterprises</h2><p>${escapeHTML(record.business.address)}<br>${record.business.gstin ? "GSTIN " + escapeHTML(record.business.gstin) : ""} ${escapeHTML(record.business.phone)}</p>
         <h3>${documentTypes[record.type].title} ${escapeHTML(record.number)}</h3>
         <p>${escapeHTML(record.date)} · ${escapeHTML(record.partyName || "Walk-in")} ${escapeHTML(record.partyGstin || "")}<br>${escapeHTML(record.partyAddress)}</p>
-        ${receiptLines(record.lines, thermal)}
+        ${receiptLines(record.lines, thermal, record.type)}
         <p>Subtotal ${money(amounts.net)} · Discount ${money(amounts.discount)} · ${gstText(record.gst || gstBreakdown(amounts.tax, "unclassified"))}</p>
         <p><strong>Total ${money(amounts.total)}</strong></p>
         ${documentTypes[record.type].balance === 1 ? `<p>Paid ${money(record.paid)} · Due ${money(amounts.total - record.paid)} · ${escapeHTML(record.method)}</p>` : ""}

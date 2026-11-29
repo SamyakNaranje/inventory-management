@@ -59,7 +59,8 @@ test('standalone workspace prints labels and reprints an invoice without saving 
  await page.emulateMedia({media:'print'});
  const receipt = page.locator('#printout .thermal');
  await expect(receipt.locator('.thermal-item')).toContainText('Test product');
- await expect(receipt.locator('.thermal-item-details')).toContainText('MRP');
+ await expect(receipt.locator('.thermal-item')).toContainText('MRP ₹150.00');
+ await expect(receipt.locator('.thermal-item')).toContainText('Selling price ₹100.00 / unit');
  await expect(receipt.locator('.thermal-line-total strong')).toContainText('₹100.00');
  expect(await receipt.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(272);
 });
