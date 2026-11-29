@@ -35,18 +35,23 @@ function safe(callback) {
     try { callback(); } catch (error) { note(error.message); }
 }
 let checkoutInProgress = false;
-async function calculateCheckout(lines) {
-    if (location.pathname !== "/vm/workspace") return totals(lines);
+async function calculateCheckout(draft) {
+    const { lines } = draft;
+    const mode = resolveGstMode(state, draft);
     const csrf = await fetch("./csrf", { cache: "no-store" });
     if (!csrf.ok || csrf.redirected) throw Error("Sign in again before saving a bill.");
     const { header, value } = await csrf.json();
-    const response = await fetch("./totals", {
+    const response = await fetch("./quote?" + new URLSearchParams({ mode }), {
         method: "POST", headers: { "Content-Type": "application/json", [header]: value },
         body: JSON.stringify(lines.map(({ price, qty, discount, tax }) => ({ price, qty, discount, tax })))
     });
     if (!response.ok || response.redirected) throw Error("Java billing validation failed. Check the bill or sign in again.");
-    const result = await response.json();
+    const { amounts: result, gst } = await response.json();
     const preview = totals(lines);
+    const expectedGst = gstBreakdown(preview.tax, mode);
+    if (Object.keys(expectedGst).some(key => gst[key] !== expectedGst[key])) {
+        throw Error("GST breakdown changed. Review treatment before saving.");
+    }
     if (["net", "discount", "tax", "total"].some(key => result[key] !== preview[key])) {
         throw Error("Billing totals changed. Review item rates before saving.");
     }
@@ -82,7 +87,7 @@ function checkout(data) {
     const startingPage = page;
     const snapshot = JSON.stringify(draft);
     checkoutInProgress = true;
-    calculateCheckout(draft.lines)
+    calculateCheckout(draft)
         .then(amounts => {
             if (page !== startingPage || JSON.stringify(drafts[page]) !== snapshot) {
                 throw Error("Cart changed during validation. Save the current cart again.");
@@ -93,11 +98,14 @@ function checkout(data) {
         .finally(() => { checkoutInProgress = false; });
 }
 function currentType() { return page === "Purchases" ? "purchase" : "sale"; }
-function newDraft(type) { return { id: id(), type, date: today(), party: "", original: "", lines: [], method: "Cash", paid: "", cash: "", upi: "", card: "" }; }
+function newDraft(type) { return { id: id(), type, date: today(), party: "", original: "", gstMode: "auto", warehouse: mainWarehouse.id, lines: [], method: "Cash", paid: "", cash: "", upi: "", card: "" }; }
 function getDraft() { return drafts[page] ||= newDraft(currentType()); }
+function warehouseOptions() { return warehouses(state).map(entry => option(entry.id, entry.name)).join(""); }
+function warehouseName(id) { return warehouses(state).find(entry => entry.id === (id || mainWarehouse.id))?.name || ""; }
+
 function recordRows(records) {
     return records.map(entry => [escapeHTML(entry.number), escapeHTML(entry.date), documentTypes[entry.type].title,
-        escapeHTML(entry.partyName || "Walk-in"), money(entry.amounts.total), `<div class="actions">${button("print", entry.id, "Print")}${conversionAction(entry)}</div>`]);
+        escapeHTML(entry.partyName || "Walk-in"), escapeHTML(warehouseName(entry.warehouse)), money(entry.amounts.total), `<div class="actions">${button("print", entry.id, "Print")}${conversionAction(entry)}</div>`]);
 }
 function conversionAction(entry) {
     if (!["quotation", "order"].includes(entry.type)) return "";
@@ -112,12 +120,12 @@ function convertDocument(sourceId) {
     const destination = type === "sale" ? "Sales" : "Purchases";
     if (drafts[destination]?.lines.length) throw Error("Hold or clear the existing " + destination.toLowerCase() + " cart before converting.");
     drafts[destination] = {
-        ...newDraft(type), convertedFrom: sourceId, party: source.party,
+        ...newDraft(type), convertedFrom: sourceId, party: source.party, gstMode: source.gstMode || "auto", warehouse: source.warehouse || mainWarehouse.id,
         lines: source.lines.map(line => ({ ...line }))
     };
     location.hash = destination;
 }
-function recordsTable(records) { return table(["Number", "Date", "Document", "Party", "Total", ""], recordRows(records)); }
+function recordsTable(records) { return table(["Number", "Date", "Document", "Party", "Warehouse", "Total", ""], recordRows(records)); }
 function partyOptions() { return option("", "Walk-in / no party") + state.parties.map(party => option(party.id, party.name)).join(""); }
 function stat(label, value) { return `<div class="card"><small>${label}</small><strong>${value}</strong></div>`; }
 
@@ -138,6 +146,8 @@ function renderItems() {
             field("Barcode", "barcode", `maxlength="20" ${value("barcode")} placeholder="Scan or leave blank"`) +
             field("Category", "category", value("category")) + field("Unit", "unit", value("unit") || 'value="pcs"') +
             field("HSN / SAC", "hsn", `pattern="[0-9]{4,8}" ${value("hsn")}`) +
+            field("Alternate unit (optional)", "altUnit", `maxlength="30" ${value("altUnit")}`) +
+            field("Base units per alternate unit", "altFactor", `min="0.001" step="0.001" ${value("altFactor", 1000)}`, "number") +
             field("MRP (₹)", "mrp", `${numberInput} ${value("mrp", 100)}`, "number") +
             field("Sale price before tax (₹)", "price", `${numberInput} ${value("price", 100)}`, "number") +
             field("Purchase cost before tax (₹)", "cost", `${numberInput} ${value("cost", 100)}`, "number") +
@@ -161,23 +171,39 @@ function renderItemList() {
         `<div class="actions">${button("edit", item.id, "Edit")}<label>Copies<input type="number" min="1" max="200" value="1" data-copies="${item.id}"></label>${button("labels", item.id, "Print labels")}</div>`
     ]));
 }
+function gstText(tax) {
+    if (tax.mode === "local") return `CGST ${money(tax.cgst)} · SGST ${money(tax.sgst)}`;
+    if (tax.mode === "interstate") return "IGST " + money(tax.igst);
+    return "GST " + money(tax.unclassified) + (tax.unclassified ? " (unclassified)" : "");
+}
+function cartSummary(draft) {
+    const amounts = totals(draft.lines);
+    const tax = gstBreakdown(amounts.tax, resolveGstMode(state, draft));
+    return `Discount ${money(amounts.discount)} · ${gstText(tax)} · <strong>Total ${money(amounts.total)}</strong>`;
+}
 function renderBilling(focus = false) {
     const draft = getDraft();
     const kinds = page === "Sales" ? ["sale", "quotation", "saleReturn"] : ["purchase", "order", "purchaseReturn"];
     const originalType = documentTypes[draft.type].original;
-    const amounts = totals(draft.lines);
+    const original = originalType && state.documents.find(entry => entry.id === draft.original);
     panel.innerHTML = card("Bill details", `<div class="fields">${select("Document type", "type", kinds.map(kind => option(kind, documentTypes[kind].title)).join(""))}
         ${field("Date", "date", 'required', "date")}
         ${originalType ? select("Original bill", "original", option("", "Choose bill") + state.documents.filter(entry => entry.type === originalType).map(entry => option(entry.id, entry.number + " · " + (entry.partyName || "Walk-in"))).join("")) : select("Party", "party", partyOptions())}
+        ${originalType ? (original ? `<p>Warehouse: ${escapeHTML(warehouseName(original.warehouse))}</p>` : "") :
+            select("Warehouse", "warehouse", warehouseOptions())}
+        ${originalType ? "" : select("GST treatment", "gstMode", option("auto", "Auto from both GSTINs") +
+            option("local", "Within state (CGST + SGST)") + option("interstate", "Interstate (IGST)") +
+            option("unclassified", "Unclassified GST"))}
         </div>`) + card("Add items", originalType && !draft.original ? "<p>Choose the original bill to add return items.</p>" :
         `<form id="scanner"><div class="fields">${field("Scan barcode or enter code", "scan", 'id="scan" autocomplete="off" placeholder="Scan and press Enter"')}</div></form>
-        <form id="add-item"><div class="fields">${select("Choose item", "product", option("", "Select item") + state.items.filter(item => !originalType || sourceLine(draft, item.id)).map(item => option(item.id, item.name + " · " + item.barcode)).join(""))}</div>${submit("Add item")}</form>`) +
+        <form id="add-item"><div class="fields">${select("Choose item", "product", option("", "Select item") + state.items.filter(item => !originalType || sourceLine(draft, item.id)).map(item => option(item.id, item.name + " · " + item.barcode + (item.altUnit ? " · " + item.altUnit + " = " + unitText(item.altFactor) + " " + item.unit : ""))).join(""))}
+        ${originalType ? "" : select("Add as", "entryUnit", option("base", "Base unit") + option("alternate", "Alternate unit"))}</div>${submit("Add item")}</form>`) +
         card("Cart", table(["Item", "Qty", "Unit price", "Discount %", "GST %", "Total", ""], draft.lines.map((line, index) => [
-            escapeHTML(line.name), lineInput(index, "qty", unitText(line.qty), "0.001"),
+            escapeHTML(line.name) + (line.unit ? "<br><small>" + escapeHTML(line.unit) + "</small>" : ""), lineInput(index, "qty", unitText(line.qty), "0.001"),
             originalType ? money(line.price) : lineInput(index, "price", line.price / 100, "0.01"),
             originalType ? line.discount / 100 : lineInput(index, "discount", line.discount / 100, "0.01"),
             line.tax / 100, money(totals([line]).total), button("remove", index, "Remove")
-        ])) + `<p>Discount ${money(amounts.discount)} · GST ${money(amounts.tax)} · <strong>Total ${money(amounts.total)}</strong></p>
+        ])) + `<p id="cart-summary">${cartSummary(draft)}</p>
         <form id="checkout"><div class="fields">${documentTypes[draft.type].balance === 1 ?
             select("Payment method", "method", ["Cash", "UPI", "Card", "Credit", "Split"].map(value => option(value, value)).join("")) +
             (draft.method === "Split" ? ["cash", "upi", "card"].map(method =>
@@ -188,9 +214,9 @@ function renderBilling(focus = false) {
         card("Held carts", table(["Document", "Items", ""], heldCarts().filter(cart => cart.page === page).map(cart => [
             documentTypes[cart.type].title, cart.lines.length, button("resume", cart.id, "Resume")
         ])));
-    for (const name of ["type", "date", "original", "party", "method", "paid", "cash", "upi", "card"]) {
+    for (const name of ["type", "date", "original", "party", "gstMode", "warehouse", "method", "paid", "cash", "upi", "card"]) {
         const input = panel.querySelector(`[name="${name}"]`);
-        if (input) input.value = draft[name];
+        if (input) input.value = draft[name] ?? ({ gstMode: "auto", warehouse: mainWarehouse.id }[name] || "");
     }
     if (focus) $("#scan")?.focus();
 }
@@ -200,18 +226,20 @@ function lineInput(index, key, value, step) {
 function sourceLine(draft, item) {
     return state.documents.find(entry => entry.id === draft.original)?.lines.find(line => line.item === item);
 }
-function addLine(itemId) {
+function addLine(itemId, entryUnit = "base") {
     const draft = getDraft();
     const item = state.items.find(entry => entry.id === itemId);
     if (!item) throw Error("Item not found. Add it in Items first.");
     const source = sourceLine(draft, itemId);
     if (documentTypes[draft.type].original && !source) throw Error("This item is outside the original bill.");
     const existing = draft.lines.find(line => line.item === itemId);
-    if (existing) existing.qty += 1000;
+    const qty = entryUnit === "alternate" ? item.altFactor : 1000;
+    if (!qty) throw Error("This item has no alternate unit.");
+    if (existing) existing.qty += qty;
     else draft.lines.push({ ...(source || {
         item: item.id, name: item.name, barcode: item.barcode, hsn: item.hsn, unit: item.unit, mrp: item.mrp, cost: item.cost,
         price: page === "Purchases" ? item.cost : item.price, discount: 0, tax: item.tax
-    }), qty: 1000 });
+    }), qty });
     renderBilling(true);
     note("Added " + item.name + ".");
 }
@@ -240,11 +268,25 @@ function renderPayments() {
     panel.innerHTML = card("Record payment",
         form("payment", select("Party", "party", partyOptions()) + select("Direction", "side", option("customer", "Customer") + option("supplier", "Supplier")) +
             select("Type", "kind", option("payment", "Payment") + option("refund", "Refund")) +
+            select("Apply to bill", "document", option("", "Unallocated party payment")) +
             select("Method", "method", ["Cash", "UPI", "Card", "Bank transfer"].map(value => option(value, value)).join("")) +
             field("Amount (₹)", "amount", numberInput, "number") + field("Date", "date", `required value="${today()}"`, "date"), "Save payment")) +
-        card("Payment history", table(["Date", "Party", "Direction", "Method", "Amount"], state.payments.map(entry => [
-            entry.date, escapeHTML(state.parties.find(party => party.id === entry.party)?.name), entry.side + (entry.refund ? " refund" : " payment"), escapeHTML(entry.method), money(entry.amount)
+        card("Payment history", table(["Date", "Party", "Direction", "Bill", "Method", "Amount"], state.payments.map(entry => [
+            entry.date, escapeHTML(state.parties.find(party => party.id === entry.party)?.name), entry.side + (entry.refund ? " refund" : " payment"),
+            escapeHTML(state.documents.find(document => document.id === entry.document)?.number || "—"), escapeHTML(entry.method), money(entry.amount)
         ])));
+    renderPaymentDocuments();
+}
+function renderPaymentDocuments() {
+    const payment = $("#payment").elements;
+    const party = payment.namedItem("party").value;
+    const type = payment.namedItem("side").value === "customer" ? "sale" : "purchase";
+    const refund = payment.namedItem("kind").value === "refund";
+    const list = payment.namedItem("document");
+    list.disabled = refund;
+    list.innerHTML = option("", "Unallocated party payment") + (refund || !party ? "" :
+        state.documents.filter(entry => entry.party === party && entry.type === type && documentBalance(state, entry) > 0)
+            .map(entry => option(entry.id, entry.number + " · " + money(documentBalance(state, entry)) + " due")).join(""));
 }
 function renderExpenses() {
     panel.innerHTML = card("Add expense", form("expense", field("Description", "description", "required") + select("Method", "method", ["Cash", "UPI", "Card", "Bank transfer"].map(value => option(value, value)).join("")) +
@@ -255,15 +297,63 @@ function renderExpenses() {
         ])));
 }
 function renderStock() {
-    panel.innerHTML = card("Record a stock adjustment",
+    const itemOptions = option("", "Select item") + state.items.map(item => option(item.id, item.name)).join("");
+    const dateField = field("Date", "date", `required value="${today()}"`, "date");
+    const qtyField = field("Quantity", "qty", 'min="0.001" step="0.001" required', "number");
+    panel.innerHTML = card("Warehouses",
+        form("warehouse", field("Warehouse name", "name", 'required maxlength="80"'), "Add warehouse") +
+        table(["Item", "Warehouse", "Quantity"], state.items.flatMap(item => warehouses(state)
+            .filter(entry => stockAt(item, entry.id) > 0).map(entry => [
+                escapeHTML(item.name), escapeHTML(entry.name), unitText(stockAt(item, entry.id))
+            ])))) +
+        card("Transfer stock", form("transfer-stock", select("Item", "item", itemOptions) +
+            select("From", "from", warehouseOptions()) + select("To", "to", option("", "Choose destination") + warehouseOptions()) +
+            qtyField + dateField, "Transfer")) +
+        card("Transfer history", table(["Date", "Item", "From", "To", "Quantity"], (state.transfers || []).map(entry => [
+            escapeHTML(entry.date), escapeHTML(entry.name), escapeHTML(warehouseName(entry.from)), escapeHTML(warehouseName(entry.to)), unitText(entry.qty)
+        ]))) +
+        card("Batch and expiry", '<p>Assign a batch to stock already counted at a warehouse. Sales use the earliest-expiring eligible batches first.</p>' +
+            form("assign-batch", select("Item", "item", itemOptions) + select("Warehouse", "warehouse", warehouseOptions()) +
+                field("Batch number", "number", 'required maxlength="60"') + field("Expiry date", "expiry", "required", "date") +
+                qtyField, "Assign batch") + batchTable(false)) +
+        card("Record a stock adjustment",
         form("adjust-stock",
-            select("Item", "item", option("", "Select item") + state.items.map(item => option(item.id, item.name)).join("")) +
+            select("Item", "item", itemOptions) + select("Warehouse", "warehouse", warehouseOptions()) +
             select("Direction", "direction", option("add", "Add stock") + option("remove", "Remove stock")) +
-            field("Quantity", "qty", 'min="0.001" step="0.001" required', "number") +
-            field("Reason", "reason", 'required maxlength="200"') + field("Date", "date", `required value="${today()}"`, "date"), "Save adjustment")) +
-        card("Adjustment history", table(["Date", "Item", "Change", "Before", "After", "Reason"], (state.adjustments || []).map(entry => [
-            escapeHTML(entry.date), escapeHTML(entry.name), (entry.qty > 0 ? "+" : "") + unitText(entry.qty), unitText(entry.before), unitText(entry.after), escapeHTML(entry.reason)
+            qtyField + field("Reason", "reason", 'required maxlength="200"') + dateField, "Save adjustment")) +
+        card("Adjustment history", table(["Date", "Item", "Warehouse", "Change", "Before", "After", "Reason"], (state.adjustments || []).map(entry => [
+            escapeHTML(entry.date), escapeHTML(entry.name), escapeHTML(warehouseName(entry.warehouse)), (entry.qty > 0 ? "+" : "") + unitText(entry.qty), unitText(entry.before), unitText(entry.after), escapeHTML(entry.reason)
         ])));
+}
+function batchTable(expiringOnly) {
+    const current = today();
+    const cutoff = new Date(current + "T00:00:00Z");
+    cutoff.setUTCDate(cutoff.getUTCDate() + 30);
+    const soon = cutoff.toISOString().slice(0, 10);
+    const rows = (state.batches || []).filter(batch => !expiringOnly || batch.expiry <= soon)
+        .sort((left, right) => left.expiry.localeCompare(right.expiry)).flatMap(batch =>
+            Object.entries(batch.stock).filter(([, qty]) => qty > 0).map(([warehouse, qty]) => [
+                escapeHTML(state.items.find(item => item.id === batch.item)?.name), escapeHTML(batch.number),
+                escapeHTML(warehouseName(warehouse)), escapeHTML(batch.expiry), unitText(qty),
+                batch.expiry < current ? "Expired" : batch.expiry <= soon ? "Due within 30 days" : "Available"
+            ]));
+    return table(["Item", "Batch", "Warehouse", "Expiry", "Qty", "Status"], rows);
+}
+const gstColumns = ["cgst", "sgst", "igst", "unclassified"];
+function gstReport(documents) {
+    const rows = gstRegister(documents);
+    const taxTotals = ["Sales", "Purchases"].map(group => {
+        const entries = rows.filter(({ entry }) => entry.type.toLowerCase().startsWith(group === "Sales" ? "sale" : "purchase"));
+        return [group, ...gstColumns.map(key => money(entries.reduce((sum, row) => sum + row.sign * row.tax[key], 0)))];
+    });
+    return table(["Net of returns", "CGST", "SGST", "IGST", "Unclassified GST"], taxTotals) +
+        button("export-gst", "", "Export GST register CSV");
+}
+function reconciliationReport() {
+    return table(["Party", "Customer balance", "Supplier balance"], state.parties.map(party => {
+        const balance = balances(state, party.id);
+        return [escapeHTML(party.name), money(balance.customer), money(balance.supplier)];
+    }));
 }
 function renderReports() {
     const inRange = entry => (!dateFrom || entry.date >= dateFrom) && (!dateTo || entry.date <= dateTo);
@@ -279,10 +369,17 @@ function renderReports() {
         field("To", "to", `value="${dateTo}"`, "date"), "Apply")) +
         `<div class="cards">${stat("Net sales before GST", money(sales))}${stat("Purchases before GST", money(sum("purchase", "purchaseReturn", entry => entry.amounts.net)))}${stat("Estimated gross profit", money(profit))}${stat("Expenses", money(expenses))}</div>` +
         card("Document register", recordsTable(docs) + button("export", "", "Export CSV")) +
+        card("GST summary", gstReport(docs)) +
+        card("Outstanding by party · all dates", reconciliationReport()) +
+        card("Bill balances · all dates", table(["Bill", "Party", "Type", "Balance"], state.documents
+            .filter(entry => (entry.type === "sale" || entry.type === "purchase") && documentBalance(state, entry) !== 0)
+            .map(entry => [escapeHTML(entry.number), escapeHTML(entry.partyName || "Walk-in"),
+                documentTypes[entry.type].title, money(documentBalance(state, entry))]))) +
         card("Cashbook", `<p>Cash in ${money(cashIn)} · Cash out ${money(cashOut)} · Net cash movement ${money(cashIn - cashOut)}</p>` +
             table(["Date", "Reference", "Cash in", "Cash out"], cash.map(entry => [
                 escapeHTML(entry.date), escapeHTML(entry.name), entry.amount > 0 ? money(entry.amount) : "—", entry.amount < 0 ? money(-entry.amount) : "—"
             ]))) +
+        card("Expired or expiring within 30 days", batchTable(true)) +
         card("Current stock", table(["Item", "Quantity", "At current cost"], state.items.map(item => [
             escapeHTML(item.name), unitText(item.stock), money(Math.round(item.stock * item.cost / 1000))
         ])));
@@ -339,7 +436,7 @@ panel.addEventListener("submit", event => {
                 addLine(item.id);
                 return;
             }
-            case "add-item": addLine(data.product); return;
+            case "add-item": addLine(data.product, data.entryUnit); return;
             case "checkout": checkout(data); return;
             case "period":
                 if (data.from && data.to && data.from > data.to) throw Error("Start date must precede end date.");
@@ -352,8 +449,15 @@ panel.addEventListener("submit", event => {
                 if (!data.name.trim()) throw Error("Enter a party name.");
                 mutate(next => next.parties.push({ ...data, name: data.name.trim(), id: id() }));
                 break;
+            case "warehouse": mutate(next => addWarehouse(next, data.name.trim())); break;
+            case "transfer-stock":
+                mutate(next => transferStock(next, { ...data, qty: quantity(data.qty) }));
+                break;
+            case "assign-batch":
+                mutate(next => assignBatch(next, { ...data, number: data.number.trim(), qty: quantity(data.qty) }));
+                break;
             case "adjust-stock":
-                mutate(next => adjustStock(next, { item: data.item, date: data.date, reason: data.reason.trim(),
+                mutate(next => adjustStock(next, { item: data.item, date: data.date, warehouse: data.warehouse, reason: data.reason.trim(),
                     qty: quantity(data.qty) * (data.direction === "remove" ? -1 : 1) }));
                 break;
             case "expense":
@@ -363,10 +467,7 @@ panel.addEventListener("submit", event => {
                 mutate(next => {
                     const entry = { ...data, amount, id: id() };
                     if (event.target.id === "expense") next.expenses.unshift(entry);
-                    else {
-                        if (!next.parties.some(party => party.id === data.party)) throw Error("Select a party.");
-                        next.payments.unshift({ ...entry, refund: data.kind === "refund" });
-                    }
+                    else recordPayment(next, { ...entry, refund: data.kind === "refund" });
                 });
                 break;
             }
@@ -389,6 +490,10 @@ panel.addEventListener("change", event => {
         note("");
         return;
     }
+    if (page === "Payments" && ["party", "side", "kind"].includes(event.target.name)) {
+        renderPaymentDocuments();
+        return;
+    }
     if (!["Sales", "Purchases"].includes(page)) return;
     const input = event.target;
     const draft = getDraft();
@@ -404,11 +509,13 @@ panel.addEventListener("change", event => {
                 drafts[page].party = state.documents.find(entry => entry.id === input.value)?.party || "";
             }
             renderBilling(true);
-        } else if (["method", "party"].includes(input.name)) {
+        } else if (["method", "party", "gstMode", "warehouse"].includes(input.name)) {
             draft[input.name] = input.value;
             if (input.name === "method") {
                 renderBilling();
                 panel.querySelector('[name="method"]').focus();
+            } else {
+                $("#cart-summary").innerHTML = cartSummary(draft);
             }
         } else if (input.dataset.line !== undefined) {
             const line = draft.lines[Number(input.dataset.line)];
@@ -425,8 +532,7 @@ panel.addEventListener("change", event => {
             line[key] = value;
             const row = input.closest("tr");
             row.cells[5].textContent = money(totals([line]).total);
-            const amounts = totals(draft.lines);
-            row.closest(".table").nextElementSibling.innerHTML = `Discount ${money(amounts.discount)} · GST ${money(amounts.tax)} · <strong>Total ${money(amounts.total)}</strong>`;
+            $("#cart-summary").innerHTML = cartSummary(draft);
         }
     });
 });
@@ -444,7 +550,7 @@ function printRecord(record) {
         ${table(["Item", "Qty", "MRP", "Rate", "Disc.", "GST", "Total"], record.lines.map(line => [
             escapeHTML(line.name) + (line.hsn ? "<br><small>HSN/SAC " + escapeHTML(line.hsn) + "</small>" : ""), unitText(line.qty) + " " + escapeHTML(line.unit), money(line.mrp), money(line.price), line.discount / 100 + "%", line.tax / 100 + "%", money(totals([line]).total)
         ]))}
-        <p>Subtotal ${money(amounts.net)} · Discount ${money(amounts.discount)} · GST ${money(amounts.tax)}</p>
+        <p>Subtotal ${money(amounts.net)} · Discount ${money(amounts.discount)} · ${gstText(record.gst || gstBreakdown(amounts.tax, "unclassified"))}</p>
         <p><strong>Total ${money(amounts.total)}</strong></p>
         ${documentTypes[record.type].balance === 1 ? `<p>Paid ${money(record.paid)} · Due ${money(amounts.total - record.paid)} · ${escapeHTML(record.method)}</p>` : ""}
         </article>`);
@@ -496,14 +602,30 @@ function showLedger(partyId) {
     $("#ledger").innerHTML = card(escapeHTML(party.name) + " ledger", table(["Date", "Number", "Entry", "Amount"], rows));
 }
 
+function exportGstReport() {
+    const rows = [["Number", "Date", "Type", "Party", "Taxable amount", "CGST", "SGST", "IGST", "Unclassified GST"]];
+    const documents = state.documents.filter(entry => (!dateFrom || entry.date >= dateFrom) && (!dateTo || entry.date <= dateTo));
+    for (const { entry, tax, sign } of gstRegister(documents)) {
+        rows.push([entry.number, entry.date, documentTypes[entry.type].title, entry.partyName,
+            sign * entry.amounts.net / 100, ...gstColumns.map(key => sign * tax[key] / 100)]);
+    }
+    downloadCsv("vm-enterprises-gst-register.csv", rows);
+}
 function exportReport() {
-    const csv = value => '"' + String(value).replace(/^[=+@\-\t\r\n]/, character => "'" + character).replaceAll('"', '""') + '"';
     const rows = [["Number", "Date", "Type", "Party", "Subtotal", "Tax", "Total"]];
     for (const entry of state.documents) {
         if ((dateFrom && entry.date < dateFrom) || (dateTo && entry.date > dateTo)) continue;
         rows.push([entry.number, entry.date, documentTypes[entry.type].title, entry.partyName, entry.amounts.net / 100, entry.amounts.tax / 100, entry.amounts.total / 100]);
     }
-    downloadFile("vm-enterprises-report.csv", rows.map(row => row.map(csv).join(",")).join("\r\n"), "text/csv");
+    downloadCsv("vm-enterprises-report.csv", rows);
+}
+
+function downloadCsv(filename, rows) {
+    const csv = value => {
+        if (typeof value === "number") return String(value);
+        return '"' + String(value ?? "").replace(/^(?=\s*[=+@-]|[\t\r\n])/, "'").replaceAll('"', '""') + '"';
+    };
+    downloadFile(filename, rows.map(row => row.map(csv).join(",")).join("\r\n"), "text/csv");
 }
 
 function downloadFile(filename, content, type) {
@@ -622,6 +744,7 @@ panel.addEventListener("click", event => {
             }
             case "ledger": showLedger(value); break;
             case "export": exportReport(); break;
+            case "export-gst": exportGstReport(); break;
             case "item-template": downloadFile("vm-enterprises-items-template.csv", itemCsvTemplate, "text/csv"); break;
             case "commit-import": commitItemImport(); break;
             case "download-backup": downloadFile("vm-enterprises-backup-" + today() + ".json", makeBackup(repository.read()), "application/json"); break;
