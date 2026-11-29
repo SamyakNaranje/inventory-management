@@ -7,7 +7,10 @@ myBillBook official inventory documentation: https://mybillbook.in/s/features/in
 
 ## Phase 1 requirements
 
-### Scope
+### Phase 5 — Responsive workspace
+Desktop sidebar, mobile scrollable bottom navigation, overview cards, quick actions and nine module previews implemented. No fabricated metrics; search is disabled until connected and create actions explicitly report unavailable. Actual CRUD, authentication and final browser testing remain pending. PostgreSQL deployment deferred until coding is complete; existing migrations retained.
+
+## Scope
 Retail inventory and POS for desktop and mobile, inspired by myBillBook workflows, with original branding. Admin and cashier roles; Java Spring Boot MVC and PostgreSQL. Local LAN operation without internet; remote access and disconnected-device synchronization are separate capabilities.
 
 ### Functional requirements and acceptance criteria
