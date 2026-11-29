@@ -59,6 +59,9 @@ View → Controller → Service → Repository → PostgreSQL. DTO validation at
 ## Roles
 Admin manages products, prices, inventory, users, reports and settings. Cashier scans products, creates bills, records payments and prints receipts; no purchase cost or profit access. Enforce permissions server-side.
 
+## Database foundation (Phase 4)
+[V1 and V2 schema design](docs/database.md) includes business-scoped catalog and core transaction tables. Migration verification pending; advanced inventory and service-level invariants remain pending. No new public CRUD APIs in this phase.
+
 ## Data model (planned)
 users, roles, products, categories, barcodes, price_history, batches, stock_movements, suppliers, purchases, purchase_items, customers, invoices, invoice_items, payments, returns, expenses, ledger_entries, audit_logs, printer_settings. Use foreign keys, unique barcode constraints, shop-scoped access and decimal money values.
 
