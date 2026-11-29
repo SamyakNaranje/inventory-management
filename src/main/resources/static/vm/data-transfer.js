@@ -152,10 +152,28 @@ function readBackup(text) {
         }
         return true;
     }, "batch");
+    const serialCodes = new Set();
+    const serials = state.serials === undefined ? [] : state.serials;
+    recordIds(serials, serial => {
+        if (!items.has(serial.item) || !isText(serial.code) || !serial.code.trim() || serial.code.length > 80 ||
+            /[,\r\n]/.test(serial.code) || !(warehouseIds.has(serial.warehouse) && serial.soldBy === undefined ||
+            serial.warehouse === "" && isId(serial.soldBy))) return false;
+        const key = serial.item + ":" + serial.code.toLowerCase();
+        if (serialCodes.has(key)) return false;
+        serialCodes.add(key);
+        if (serial.warehouse) {
+            const group = serial.item + ":" + serial.warehouse;
+            allocations.set(group, (allocations.get(group) || 0) + 1000);
+        }
+        return true;
+    }, "serial number");
+    const serialItems = new Map(serials.map(entry => [entry.id, entry.item]));
+    const validSerials = (uses, item, qty) => uses === undefined || (Array.isArray(uses) &&
+        uses.every(entry => serialItems.get(entry) === item) && new Set(uses).size === uses.length && uses.length * 1000 <= qty);
     for (const item of state.items) {
         for (const warehouse of warehouseIds) {
             if ((allocations.get(item.id + ":" + warehouse) || 0) > stockAt(item, warehouse)) {
-                throw Error("Batch quantities exceed warehouse stock in the backup.");
+                throw Error("Batch and serial quantities exceed warehouse stock in the backup.");
             }
         }
     }
@@ -168,7 +186,8 @@ function readBackup(text) {
         [party.name, party.phone, party.gstin, party.address].every(isText) && !!party.name.trim(), "party");
     const validLine = (line, saved) => isObject(line) && items.has(line.item) && isText(line.name) &&
         optionalText(line.barcode) && optionalText(line.hsn) && optionalText(line.unit) && isPositive(line.qty) &&
-        [line.mrp, line.cost, line.price, line.discount, line.tax].every(isWhole) && line.discount <= 10000 && line.tax <= 10000 && (!saved || validAllocations(line.batches, line.item, line.qty));
+        [line.mrp, line.cost, line.price, line.discount, line.tax].every(isWhole) && line.discount <= 10000 && line.tax <= 10000 && optionalText(line.serialCodes) && (!saved || (validSerials(line.serials, line.item, line.qty) &&
+        validAllocations(line.batches, line.item, line.qty - (line.serials?.length || 0) * 1000)));
     const validDraft = (entry, saved = false) => Object.hasOwn(documentTypes, entry.type) && isDate(entry.date) && validWarehouse(entry.warehouse) &&
         (entry.party === "" || parties.has(entry.party)) && (entry.original === "" || isId(entry.original)) &&
         (entry.convertedFrom === undefined || isId(entry.convertedFrom)) &&
@@ -193,6 +212,10 @@ function readBackup(text) {
         documentNumbers.add(entry.number);
         return true;
     }, "document");
+    if (serials.some(serial => serial.soldBy && !state.documents.some(document => document.type === "sale" &&
+        document.id === serial.soldBy && document.lines.some(line => line.serials?.includes(serial.id))))) {
+        throw Error("A sold serial refers to a missing invoice in the backup.");
+    }
     const validReferences = entry => (!entry.original || documents.has(entry.original)) &&
         (!entry.convertedFrom || documents.has(entry.convertedFrom));
     if (!state.documents.every(validReferences)) throw Error("A document refers to a missing bill in the backup.");
@@ -211,6 +234,7 @@ function readBackup(text) {
         isWhole(entry.before) && isWhole(entry.after) && entry.before + entry.qty === entry.after && validAllocations(entry.batches, entry.item, Math.max(0, -entry.qty)), "stock adjustment");
     recordIds(state.transfers === undefined ? [] : state.transfers, entry => items.has(entry.item) && isDate(entry.date) &&
         isText(entry.name) && isPositive(entry.qty) && warehouseIds.has(entry.from) && warehouseIds.has(entry.to) &&
-        entry.from !== entry.to && validAllocations(entry.batches, entry.item, entry.qty), "warehouse transfer");
+        entry.from !== entry.to && validSerials(entry.serials, entry.item, entry.qty) &&
+        validAllocations(entry.batches, entry.item, entry.qty - (entry.serials?.length || 0) * 1000), "warehouse transfer");
     return state;
 }
