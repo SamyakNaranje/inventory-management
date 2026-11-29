@@ -5,6 +5,48 @@
 ## Reference baseline
 myBillBook official inventory documentation: https://mybillbook.in/s/features/inventory/ — plan alternate units, batch/expiry, serial tracking, low-stock thresholds, valuation and configurable multi-item barcode printing. These are not implemented yet.
 
+## Phase 1 requirements
+
+### Scope
+Retail inventory and POS for desktop and mobile, inspired by myBillBook workflows, with original branding. Admin and cashier roles; Java Spring Boot MVC and PostgreSQL. Local LAN operation without internet; remote access and disconnected-device synchronization are separate capabilities.
+
+### Functional requirements and acceptance criteria
+| ID | Requirement | Acceptance criterion |
+|---|---|---|
+| FR01 | Authentication | Admin and cashier sign in; unauthorized operations denied server-side |
+| FR02 | Catalog and pricing | Admin creates SKU, barcode, category, cost, MRP, selling price, tax and unit; invalid prices rejected; price changes audited |
+| FR03 | Barcode labels | Generate unique internal Code 128; accept existing valid manufacturer codes; preview and print selected quantities with name, MRP and selling price |
+| FR04 | Inventory | Purchases add stock; sales deduct stock atomically; adjustments and returns audited; low-stock and expiry alerts |
+| FR05 | POS | Scan or search, change quantity, hold cart, calculate discount and tax, checkout idempotently |
+| FR06 | Invoice | Unit MRP, selling price, quantity, discounts, tax, total and savings; historical prices preserved; purchase cost hidden |
+| FR07 | Payments | Cash, UPI, card, credit and split payments recorded; manual UPI not represented as verified |
+| FR08 | Parties | Customer and supplier balances, history and ledger |
+| FR09 | Accounting | Expenses, cashbook, sales and purchase reports, documented cost method and reconciliation |
+| FR10 | Printing | Receipt and label profiles, preview, test print, reprint without duplicate sale |
+| FR11 | Cross-platform | Responsive desktop and mobile UI, camera scanning where supported; native printing subject to device verification |
+| FR12 | Offline | Local LAN billing without internet; disconnected-device outbox, idempotent sync and explicit conflict handling |
+| FR13 | Backup | Restricted backup and tested restore |
+| FR14 | Data exchange | Validated CSV/Excel imports and exports |
+| FR15 | Security | Password hashing, role checks, CSRF, parameterized queries, audit logs, meaningful errors |
+| FR16 | Business settings | Shop name, logo, invoice numbering, tax settings and printer configuration |
+| FR17 | Advanced inventory | Alternate units, batches, serial tracking and warehouses; validate conversions and location-specific stock |
+| FR18 | Sales documents | Quotations, purchase orders, sales/purchase returns and PDF invoices |
+
+### Core business rules
+Use BigDecimal and explicit rounding. Enforce applicable MRP limits; distinguish tax-inclusive and exclusive prices. Snapshot invoice values. Prevent duplicate checkout and negative stock in connected mode. Do not expose purchase price or profit to cashier. Returns reference original sales. Print failures never roll back committed sales or create duplicate invoices. No secrets in source control.
+
+### UI
+Desktop sidebar, mobile navigation, accessible forms, keyboard-friendly POS, meaningful loading/empty/error states. No copied proprietary assets.
+
+### Hardware verification gate
+Exact scanner and printer model, operating systems, USB HID/Bluetooth/Wi-Fi support, printer protocol, 80mm receipt width, adhesive label media and label gap sensing remain unconfirmed. Receipt printers may not support adhesive labels. Test actual devices before claiming compatibility.
+
+### Open decisions
+Business GST registration and invoice rules; number of shops/counters; target mobile OS; printer model and media; remote hosting and offline conflict policy. Defaults are provisional. No paid gateway or hosting assumed.
+
+### Phase exit
+Requirements baseline documented; stakeholder confirmation of open decisions and actual hardware compatibility remain pending. Implementation and acceptance tests belong to later phases.
+
 ## Scope
 Retail POS for desktop and mobile: admin/cashier, products, pricing, barcode labels, stock, purchases, sales, GST/non-GST invoices, payments, returns, accounting and reports.
 
