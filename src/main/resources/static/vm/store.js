@@ -137,3 +137,27 @@ function cashEntries(state) {
     }
     return entries.sort((left, right) => right.date.localeCompare(left.date));
 }
+
+function createCatalogItem(data, barcodes, previous) {
+    let barcode = data.barcode.trim() || previous?.barcode;
+    if (!barcode) {
+        do {
+            barcode = "VM" + id().replaceAll("-", "").slice(0, 10).toUpperCase();
+        } while (barcodes.has(barcode));
+    }
+    if (!/^[!-~]{1,20}$/.test(barcode)) throw Error("Use 1 to 20 printable barcode characters without spaces.");
+    if (barcodes.has(barcode)) throw Error("This barcode already belongs to an item.");
+    const item = {
+        id: previous?.id || id(), name: data.name.trim(), barcode, category: data.category.trim(),
+        unit: data.unit.trim() || "pcs", hsn: data.hsn.trim(), price: paise(data.price, "sale price"),
+        mrp: paise(data.mrp, "MRP"), cost: paise(data.cost, "purchase cost"),
+        tax: decimal(data.tax, "GST rate", 2, 100), low: quantity(data.low), stock: previous?.stock ?? quantity(data.stock)
+    };
+    if (!item.name || item.name.length > 100) throw Error("Enter an item name of up to 100 characters.");
+    if (item.hsn && !/^\d{4,8}$/.test(item.hsn)) throw Error("HSN/SAC must contain 4 to 8 digits.");
+    if (item.mrp && Math.round(item.price * (10000 + item.tax) / 10000) > item.mrp) {
+        throw Error("Sale price including GST exceeds MRP.");
+    }
+    barcodes.add(barcode);
+    return item;
+}
