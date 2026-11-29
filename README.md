@@ -13,6 +13,9 @@ Desktop sidebar, mobile scrollable bottom navigation, overview cards, quick acti
 ## Phase 3–5 verification gates
 CI now includes schema migration and negative-stock constraint tests, packaged application startup, health/status smoke checks and Playwright desktop/mobile navigation tests. CI uses disposable PostgreSQL; production database setup remains deferred. Functional module forms and real data remain later-phase work. Do not mark phases verified until CI succeeds.
 
+## Phase 6 — Authentication
+Spring Security form login, database-backed user lookup with parameterized SQL, BCrypt encoder, session fixation protection, CSRF and POST logout added. No default accounts. Provisioning, password reset, tenant-specific authorization and authenticated browser tests remain pending. Existing role lookup is not a tenant authorization mechanism; do not use it for business data access. Build verification pending.
+
 ## Scope
 Retail inventory and POS for desktop and mobile, inspired by myBillBook workflows, with original branding. Admin and cashier roles; Java Spring Boot MVC and PostgreSQL. Local LAN operation without internet; remote access and disconnected-device synchronization are separate capabilities.
 
@@ -147,6 +150,8 @@ Java 21, Maven, PostgreSQL. Configure database credentials through environment v
 `curl http://localhost:8080/api/v1/status` (legacy `/api/status` also supported) (requires running application; verification pending).
 
 Health check: `curl http://localhost:8080/actuator/health` (database connectivity included; verification pending).
+
+Actual form-login cURL (requires provisioned account): obtain CSRF token and cookie from `GET /login`, then POST URL-encoded `username`, `password`, `_csrf` to `/login` with the same cookie. POST `/logout` with a fresh CSRF token. Proposed JSON auth endpoints below are not implemented.
 
 ## Important API endpoints and cURL examples (proposed contracts, not working yet)
 Examples assume local server and authenticated cookie session. CSRF token must be obtained from the planned session endpoint and supplied for writes. Update examples to match actual implementation and test them in each phase.
