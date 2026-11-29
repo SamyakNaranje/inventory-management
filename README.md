@@ -1,6 +1,6 @@
 # Inventory Management — Smart Billing POS
 
-**Status: design baseline; implementation and API verification pending.**
+**Status: initial MVC scaffold; build verification pending.**
 
 ## Scope
 Retail POS for desktop and mobile: admin/cashier, products, pricing, barcode labels, stock, purchases, sales, GST/non-GST invoices, payments, returns, accounting and reports.
@@ -39,8 +39,8 @@ src/test; pom.xml; Dockerfile; compose.yaml; .github/workflows.
 Java 21, Maven, PostgreSQL. Configure database credentials through environment variables. After scaffold exists: `mvn verify`, `mvn spring-boot:run`. Docker Compose and CI instructions will be verified when implemented. Test role boundaries, concurrent stock deductions, price snapshots, tax rounding, duplicate checkout, returns, offline retries and physical printing.
 
 ## Roadmap
-- [ ] Phase 1: Requirements
-- [ ] Phase 2: Architecture
+- [x] Phase 1: Requirements
+- [x] Phase 2: Architecture
 - [ ] Phase 3: Spring MVC setup
 - [ ] Phase 4: Database
 - [ ] Phase 5: Responsive UI
@@ -79,6 +79,10 @@ Java 21, Maven, PostgreSQL. Configure database credentials through environment v
 - [ ] Phase 38: UI and hardware tests
 - [ ] Phase 39: CI/CD
 - [ ] Phase 40: Deployment
+
+## Implemented scaffold endpoint
+
+`curl http://localhost:8080/api/status` (requires running application; verification pending).
 
 ## Important API endpoints and cURL examples (proposed contracts, not working yet)
 Examples assume local server and authenticated cookie session. CSRF token must be obtained from the planned session endpoint and supplied for writes. Update examples to match actual implementation and test them in each phase.
