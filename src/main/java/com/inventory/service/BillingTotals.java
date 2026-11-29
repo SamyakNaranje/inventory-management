@@ -10,6 +10,20 @@ public final class BillingTotals {
 
     public record Line(long price, long qty, long discount, long tax) {}
     public record Amounts(long net, long discount, long tax, long total) {}
+    public record Gst(String mode, long cgst, long sgst, long igst, long unclassified) {}
+    public record Quote(Amounts amounts, Gst gst) {}
+
+    public static Quote quote(List<Line> lines, String mode) {
+        Amounts amounts = calculate(lines);
+        long tax = amounts.tax();
+        Gst gst = switch (mode) {
+            case "local" -> new Gst(mode, tax / 2, tax - tax / 2, 0, 0);
+            case "interstate" -> new Gst(mode, 0, 0, tax, 0);
+            case "unclassified" -> new Gst(mode, 0, 0, 0, tax);
+            default -> throw new IllegalArgumentException("Invalid GST treatment.");
+        };
+        return new Quote(amounts, gst);
+    }
 
     public static Amounts calculate(List<Line> lines) {
         if (lines == null || lines.isEmpty() || lines.size() > 1000) {
