@@ -23,6 +23,15 @@ class InventoryApplicationTest {
   mvc.perform(get("/vm/workspace")).andExpect(status().isOk()).andExpect(forwardedUrl("/vm/index.html"));
  }
 
+ @Test @WithMockUser void deviceDiscoveryIsLimitedToTheHost() throws Exception {
+  mvc.perform(get("/api/v1/workspace/devices")).andExpect(status().isOk())
+    .andExpect(jsonPath("$.printers").isArray()).andExpect(jsonPath("$.scanners").isArray());
+  mvc.perform(get("/api/v1/workspace/devices").with(request -> {
+   request.setRemoteAddr("192.0.2.45");
+   return request;
+  })).andExpect(status().isForbidden());
+ }
+
  @Test @WithMockUser void billingQuote() throws Exception {
   mvc.perform(post("/vm/quote").with(csrf()).param("mode", "local")
     .contentType(MediaType.APPLICATION_JSON)

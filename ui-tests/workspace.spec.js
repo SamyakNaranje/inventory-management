@@ -109,3 +109,35 @@ test('Spring workspace archives checkout and looks up the bill from a fresh brow
  await expect(page.locator('#bill-preview')).toContainText('Archived product');
  await expect(page.getByRole('button', {name:'Print this bill'})).toBeVisible();
 });
+
+test('Connected Devices shows local queues and tests scanner input without a sale', async ({page}) => {
+ const path = require('node:path');
+ const workspace = path.join(__dirname, '../src/main/resources/static/vm');
+ await page.route('**/vm/*', route => {
+  const asset = new URL(route.request().url()).pathname.split('/').at(-1);
+  return route.fulfill({path:path.join(workspace, asset === 'workspace' ? 'index.html' : asset)});
+ });
+ await page.route('**/api/v1/dashboard/businesses', route => route.fulfill({json:[{id:42, name:'VM Enterprises'}]}));
+ let discovered = false;
+ await page.route('**/api/v1/workspace/devices', route => route.fulfill({json: discovered ? {
+  printers: [{name:'Sample Thermal Printer', defaultPrinter:true, acceptingJobs:true}],
+  scanners: ['Sample Barcode Scanner']
+ } : {printers:[], scanners:[]}}));
+ await page.addInitScript(() => {
+  window.printed = [];
+  window.print = () => window.printed.push(document.querySelector('#printout').textContent);
+ });
+ await page.goto('/vm/workspace#Settings');
+ await expect(page.locator('#printer-status')).toContainText('No printer queues found');
+ discovered = true;
+ await page.getByRole('button', {name:'Refresh devices'}).click();
+ await expect(page.locator('#printer-status')).toContainText('Sample Thermal Printer · Default');
+ await expect(page.locator('#scanner-status')).toContainText('Sample Barcode Scanner');
+ const scanner = page.getByLabel('Scan a test barcode');
+ await scanner.fill('000247');
+ await scanner.press('Enter');
+ await expect(page.locator('#scan-test-status')).toContainText('000247');
+ await page.getByRole('button', {name:'Test print'}).click();
+ expect(await page.evaluate(() => window.printed[0])).toContain('Printer test');
+ expect(await page.evaluate(() => JSON.parse(localStorage.getItem('vm-enterprises.v1'))?.documents ?? [])).toHaveLength(0);
+});

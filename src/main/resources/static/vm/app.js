@@ -514,6 +514,12 @@ function renderSettings() {
         select("Label size", "labelSize", option("50x30", "50 × 30 mm") + option("58x40", "58 × 40 mm")) +
         select("Receipt paper", "paper", option("A4", "A4") + option("80mm", "80 mm thermal")), "Save settings") +
         '<p>Choose the matching paper size in the printer dialog. Match the selected label size to your label roll. For barcode scanners, enable keyboard mode with an Enter suffix.</p>') +
+        card("Connected Devices",
+            '<div id="printer-status" role="status"></div><div id="scanner-status" role="status"></div>' +
+            '<div class="actions">' + button("refresh-devices", "", "Refresh devices") +
+            button("test-printer", "", "Test print") + '</div>' +
+            form("test-scanner", field("Scan a test barcode", "code", 'autocomplete="off" maxlength="120" required'), "Test scan") +
+            '<p id="scan-test-status" role="status"></p>') +
         card("Software update", '<p>Check GitHub for a new VM Enterprises version.</p>' +
             button("software-update", "", "Update") + '<p id="update-status" role="status"></p>') +
         card("Local data backup", '<p>Export the saved data from this browser, including bills, stock, held carts, accounts and settings.</p>' +
@@ -527,7 +533,55 @@ function renderSettings() {
     }
     panel.querySelector('[name="paper"]').value = state.settings.paper;
     panel.querySelector('[name="labelSize"]').value = state.settings.labelSize || "50x30";
+    showRecentScan();
+    refreshDevices();
 }
+let recentScan;
+let deviceRequest;
+function recordScan(code) {
+    if (!code) return;
+    recentScan = { code, time: new Date().toLocaleTimeString() };
+    showRecentScan();
+}
+function showRecentScan() {
+    const status = $("#scan-test-status");
+    if (status) status.textContent = recentScan
+        ? "Keyboard barcode received at " + recentScan.time + ": " + recentScan.code
+        : "Focus the field and scan a barcode. Your scanner should send Enter.";
+}
+async function refreshDevices() {
+    const printers = $("#printer-status");
+    const scanners = $("#scanner-status");
+    if (!printers || !scanners || deviceRequest === printers) return;
+    scanners.textContent = "Keyboard-mode scanners work in the scan field.";
+    if (!databaseWorkspace || !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+        printers.textContent = "Open Test print to see printers available to this browser.";
+        return;
+    }
+    deviceRequest = printers;
+    if (!printers.textContent) printers.textContent = "Checking local printer queues…";
+    try {
+        const response = await fetch("/api/v1/workspace/devices", { cache: "no-store", signal: AbortSignal.timeout(6000) });
+        if (response.status === 403) {
+            printers.textContent = "Open Test print to choose a printer on this computer.";
+            return;
+        }
+        if (!response.ok || response.redirected) throw Error();
+        const devices = await response.json();
+        printers.innerHTML = devices.printers.length ? "<p>Printer queues on this computer</p><ul>" +
+            devices.printers.map(printer => "<li>" + escapeHTML(printer.name) +
+                (printer.defaultPrinter ? " · Default" : "") +
+                (printer.acceptingJobs === false ? " · Queue not accepting jobs" : "") + "</li>").join("") + "</ul>" :
+            "No printer queues found on this computer.";
+        if (devices.scanners.length) scanners.innerHTML = "<p>Recognized barcode input devices</p><ul>" +
+            devices.scanners.map(name => "<li>" + escapeHTML(name) + "</li>").join("") + "</ul>";
+    } catch {
+        printers.textContent = "Device list unavailable. Open Test print to choose a printer.";
+    } finally {
+        if (deviceRequest === printers) deviceRequest = undefined;
+    }
+}
+
 
 function render() {
     transferPreview = undefined;
@@ -535,7 +589,7 @@ function render() {
     page = pages.includes(location.hash.slice(1)) ? location.hash.slice(1) : "Home";
     $("#title").textContent = page === "Home" ? "Overview" : page;
     $("nav").innerHTML = pages.map(name => `<a href="#${name}" ${name === page ? 'aria-current="page"' : ""}>${name}</a>`).join("");
-    const views = { Home: renderHome, Sales: renderBilling, Purchases: renderBilling, Billbook: renderBillbook, Items: renderItems, Parties: renderParties, Payments: renderPayments, Expenses: renderExpenses, Stock: renderStock, Reports: renderReports, Settings: renderSettings };
+    const views = { Home: renderHome, Sales: () => renderBilling(true), Purchases: () => renderBilling(true), Billbook: renderBillbook, Items: renderItems, Parties: renderParties, Payments: renderPayments, Expenses: renderExpenses, Stock: renderStock, Reports: renderReports, Settings: renderSettings };
     views[page]();
 }
 
@@ -557,7 +611,9 @@ panel.addEventListener("submit", event => {
         const data = Object.fromEntries(new FormData(event.target));
         switch (event.target.id) {
             case "scanner": {
-                const item = state.items.find(entry => entry.barcode === data.scan.trim());
+                const code = data.scan.trim();
+                recordScan(code);
+                const item = state.items.find(entry => entry.barcode === code);
                 if (!item) {
                     $("#scan").select();
                     throw Error("Unknown barcode. Add the item in Items first.");
@@ -604,6 +660,10 @@ panel.addEventListener("submit", event => {
                 });
                 break;
             }
+            case "test-scanner":
+                recordScan(data.code.trim());
+                event.target.reset();
+                return;
             case "settings": mutate(next => { next.settings = data; }); break;
             default: return;
         }
@@ -986,6 +1046,11 @@ panel.addEventListener("click", event => {
             case "commit-import": commitItemImport(); break;
             case "download-backup": downloadFile("vm-enterprises-backup-" + today() + ".json", makeBackup(repository.read()), "application/json"); break;
             case "restore-backup": restoreBackup(); break;
+            case "refresh-devices": refreshDevices(); break;
+            case "test-printer":
+                printDocument(`<article class="receipt ${state.settings.paper === "80mm" ? "thermal" : ""}">
+                    <h2>VM Enterprises</h2><p>Printer test · ${escapeHTML(state.settings.paper)}</p></article>`);
+                break;
             case "software-update": updateSoftware(trigger); break;
         }
     });
@@ -995,4 +1060,7 @@ window.addEventListener("hashchange", () => { note(""); safe(render); });
 window.addEventListener("afterprint", () => $("#printout").replaceChildren());
 safe(render);
 loadBillingBusinesses().then(() => { if (databaseWorkspace && page === "Billbook") renderBillbook(); });
+if (databaseWorkspace) setInterval(() => {
+    if (page === "Settings" && document.visibilityState === "visible") refreshDevices();
+}, 12000);
 billingBusiness?.addEventListener("change", () => { if (page === "Billbook") renderBillbook(); });

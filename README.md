@@ -248,3 +248,9 @@ Every printed bill includes its assigned number. In **Billbook**, enter the comp
 In the authenticated Spring workspace, select your billing business. New checkouts save an immutable bill snapshot in PostgreSQL through the V3 Flyway migration. PostgreSQL assigns a unique number such as `VM-INV-00001`. Retries of the same checkout reuse the saved number, and only members of its business can open that archived bill. The archive can be searched from another browser after sign-in.
 
 The standalone workspace assigns local numbers such as `INV-00001` and supports lookup in the same browser. Earlier local bills remain available in that browser or its imported backup. The archive concerns bill snapshots, while inventory, party and stock persistence for the workspace still use local data.
+
+### Connected devices
+
+In **Settings → Connected Devices**, use **Test print** to choose a printer in the browser print dialog and send a sample receipt without issuing a bill. When the Spring app runs on the same computer, the section refreshes its OS printer queues while open and lists Linux barcode scanners identifiable by their input-device names. A listed printer queue indicates an installed OS printer rather than a verified physical connection.
+
+For USB or Bluetooth scanners in keyboard (HID) mode, configure the scanner to append Enter. **Test scan** displays the latest input without creating a bill. This also works in the standalone workspace and when the Spring server is remote. The browser print dialog shows client-side printers when using a remote server.
