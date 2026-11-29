@@ -240,3 +240,11 @@ Run the data-transfer tests with `node ui-tests/data-transfer-check.cjs`.
 Open **Settings → Update** in the standalone workspace on localhost or HTTPS. The app checks the configured GitHub branch for a successful `Java CI` push build with a compatible browser-update manifest. After confirmation, it downloads the workspace files from that exact commit, switches to the complete bundle, and reloads. Save or hold open carts and close other workspace tabs before updating. Saved browser data remains on the same origin.
 
 On the Spring MVC route, **Update** checks for the repository's published GitHub releases. Server administrators install a Java release using their deployment process. The browser updater installs only the standalone workspace.
+
+### Find a saved bill by number
+
+Every printed bill includes its assigned number. In **Billbook**, enter the complete number under **Bill number** and select **Find bill** to view or reprint it. Numbers are matched without regard to case.
+
+In the authenticated Spring workspace, select your billing business. New checkouts save an immutable bill snapshot in PostgreSQL through the V3 Flyway migration. PostgreSQL assigns a unique number such as `VM-INV-00001`. Retries of the same checkout reuse the saved number, and only members of its business can open that archived bill. The archive can be searched from another browser after sign-in.
+
+The standalone workspace assigns local numbers such as `INV-00001` and supports lookup in the same browser. Earlier local bills remain available in that browser or its imported backup. The archive concerns bill snapshots, while inventory, party and stock persistence for the workspace still use local data.

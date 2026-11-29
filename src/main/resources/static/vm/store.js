@@ -30,17 +30,22 @@ const quantity = value => decimal(value, "quantity", 3, 100000);
 const money = value => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(value / 100);
 const unitText = value => String(value / 1000);
 
+function roundedProduct(amount, factor, divisor) {
+    const scale = BigInt(divisor);
+    return Number((BigInt(amount) * BigInt(factor) + scale / 2n) / scale);
+}
+
 function totals(lines) {
     return lines.reduce((result, line) => {
-        const gross = Math.round(line.price * line.qty / 1000);
-        const discount = Math.round(gross * line.discount / 10000);
+        const gross = roundedProduct(line.price, line.qty, 1000);
+        const discount = roundedProduct(gross, line.discount, 10000);
         const net = gross - discount;
-        const tax = Math.round(net * line.tax / 10000);
+        const tax = roundedProduct(net, line.tax, 10000);
         result.net += net;
         result.discount += discount;
         result.tax += tax;
         result.total += net + tax;
-        result.cost += Math.round(line.cost * line.qty / 1000);
+        result.cost += roundedProduct(line.cost || 0, line.qty, 1000);
         return result;
     }, { net: 0, discount: 0, tax: 0, total: 0, cost: 0 });
 }

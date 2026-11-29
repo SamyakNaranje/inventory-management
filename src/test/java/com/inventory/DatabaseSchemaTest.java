@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class DatabaseSchemaTest {
  @Autowired JdbcTemplate db;
  @Test void migrationsExist(){
-  assertEquals(2, db.queryForObject("select count(*) from flyway_schema_history where success and version in ('1','2')",Integer.class));
+  assertEquals(3, db.queryForObject("select count(*) from flyway_schema_history where success and version in ('1','2','3')",Integer.class));
  }
  @Test void negativeStockRejected(){
   Long b=db.queryForObject("insert into businesses(name) values (?) returning id",Long.class,"Test business");

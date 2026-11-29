@@ -37,43 +37,74 @@ function safe(callback) {
     try { callback(); } catch (error) { note(error.message); }
 }
 let checkoutInProgress = false;
-async function calculateCheckout(draft) {
-    const { lines } = draft;
-    const mode = resolveGstMode(state, draft);
-    const csrf = await fetch("./csrf", { cache: "no-store" });
-    if (!csrf.ok || csrf.redirected) throw Error("Sign in again before saving a bill.");
-    const { header, value } = await csrf.json();
-    const response = await fetch("./quote?" + new URLSearchParams({ mode }), {
-        method: "POST", headers: { "Content-Type": "application/json", [header]: value },
-        body: JSON.stringify(lines.map(({ price, qty, discount, tax }) => ({ price, qty, discount, tax })))
-    });
-    if (!response.ok || response.redirected) throw Error("Java billing validation failed. Check the bill or sign in again.");
-    const { amounts: result, gst } = await response.json();
-    const preview = totals(lines);
-    const expectedGst = gstBreakdown(preview.tax, mode);
-    if (Object.keys(expectedGst).some(key => gst[key] !== expectedGst[key])) {
-        throw Error("GST breakdown changed. Review treatment before saving.");
-    }
-    if (["net", "discount", "tax", "total"].some(key => result[key] !== preview[key])) {
-        throw Error("Billing totals changed. Review item rates before saving.");
-    }
-    return { ...result, cost: preview.cost };
-}
+const databaseWorkspace = location.pathname.startsWith("/vm/");
+const billingBusiness = $("#billing-business-select");
+let previewedBill;
 
-function completeCheckout(draft, data, amounts) {
+function billEndpoint() {
+    const business = billingBusiness.value;
+    if (!business) throw Error("Choose a billing business first.");
+    return "/api/v1/businesses/" + encodeURIComponent(business) + "/workspace-bills";
+}
+async function loadBillingBusinesses() {
+    if (!databaseWorkspace) return;
+    $("#billing-business").hidden = false;
+    try {
+        const response = await fetch("/api/v1/dashboard/businesses", { cache: "no-store" });
+        if (!response.ok || response.redirected) throw Error("Could not load your billing businesses.");
+        const memberships = await response.json();
+        billingBusiness.innerHTML = option("", "Choose business") + memberships.map(business => option(business.id, business.name)).join("");
+        if (memberships.length === 1) billingBusiness.value = String(memberships[0].id);
+        if (!memberships.length) note("Your account has no business membership.");
+    } catch (error) {
+        note(error.message);
+    }
+}
+function prepareCheckout(draft, data) {
+    const next = repository.read();
+    const baseline = JSON.stringify(next);
+    const amounts = totals(draft.lines);
+    if (Object.values(amounts).some(amount => !Number.isSafeInteger(amount))) throw Error("Bill total is outside the supported range.");
     const split = data.method === "Split" ? Object.fromEntries(["cash", "upi", "card"].map(method =>
         [method, paise(data[method] || "0")])) : null;
     if (split && Object.values(split).filter(Boolean).length < 2) throw Error("Enter amounts for two payment methods.");
     const paid = split ? Object.values(split).reduce((sum, amount) => sum + amount, 0) : documentTypes[draft.type].balance === 1 ?
         (data.method === "Credit" ? 0 : data.paid === "" ? amounts.total : paise(data.paid)) : 0;
-    const record = mutate(next => {
-        const party = next.parties.find(entry => entry.id === draft.party);
-        return saveDocument(next, { ...draft, paid, split, partyName: party?.name || "", partyGstin: party?.gstin || "",
-            partyAddress: party?.address || "", lines: draft.lines }, amounts);
+    const party = next.parties.find(entry => entry.id === draft.party);
+    const record = saveDocument(next, { ...draft, paid, split, partyName: party?.name || "", partyGstin: party?.gstin || "",
+        partyAddress: party?.address || "", lines: draft.lines }, amounts);
+    return { next, record, baseline };
+}
+
+async function archiveBill(endpoint, record, next) {
+    const csrf = await fetch("./csrf", { cache: "no-store" });
+    if (!csrf.ok || csrf.redirected) throw Error("Sign in again before saving a bill.");
+    const { header, value } = await csrf.json();
+    const { id, type, date, partyName, partyGstin, partyAddress, paid, method } = record;
+    const business = { gstin: record.business.gstin, address: record.business.address, phone: record.business.phone || "" };
+    const lines = record.lines.map(({ name, hsn, unit, mrp, price, qty, discount, tax, serials }) => ({
+        name, hsn: hsn || "", unit: unit || "", mrp, price, qty, discount, tax,
+        serialNumbers: (serials || []).map(serial => next.serials?.find(entry => entry.id === serial)?.code).filter(Boolean)
+    }));
+    const response = await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json", [header]: value },
+        body: JSON.stringify({ id, type, date, gstMode: record.gst.mode, partyName, partyGstin, partyAddress, paid, method, business, lines })
     });
-    delete drafts[page];
-    renderBilling(true);
-    note(record.number + " saved. Reprint it anytime from Billbook.");
+    if (!response.ok || response.redirected) {
+        if (response.status === 409) throw Error("This checkout already saved a different bill. Check the original cart before retrying.");
+        if ([401, 403].includes(response.status)) throw Error("Sign in with access to the selected business before saving.");
+        throw Error("The bill archive did not confirm the save. Retry with the same cart.");
+    }
+    const archived = await response.json();
+    if (archived.draft?.id !== id || !/^VM-[A-Z]+-\d{5,}$/.test(archived.number)) throw Error("The archive returned an invalid bill.");
+    return archived;
+}
+
+function finishCheckout(startingPage, record) {
+    delete drafts[startingPage];
+    if (page === startingPage) renderBilling(true);
+    else render();
+    note(record.number + " saved. Open or reprint it from Billbook.");
     printRecord(record);
 }
 
@@ -82,23 +113,48 @@ function checkout(data) {
     const draft = getDraft();
     if (!draft.date) throw Error("Enter a bill date.");
     if (!draft.lines.length) throw Error("Add at least one item.");
-    if (location.pathname !== "/vm/workspace") {
-        completeCheckout(draft, data, totals(draft.lines));
+    const startingPage = page;
+    const prepared = prepareCheckout(draft, data);
+    const { next, record, baseline } = prepared;
+    if (!databaseWorkspace) {
+        repository.write(next);
+        state = next;
+        finishCheckout(startingPage, record);
         return;
     }
-    const startingPage = page;
-    const snapshot = JSON.stringify(draft);
+    const endpoint = billEndpoint();
+    const selectedBusiness = billingBusiness.value;
     checkoutInProgress = true;
-    calculateCheckout(draft)
-        .then(amounts => {
-            if (page !== startingPage || JSON.stringify(drafts[page]) !== snapshot) {
-                throw Error("Cart changed during validation. Save the current cart again.");
-            }
-            completeCheckout(draft, data, amounts);
-        })
-        .catch(error => note(error.message))
-        .finally(() => { checkoutInProgress = false; });
+    panel.inert = true;
+    billingBusiness.disabled = true;
+    note("Saving the bill to the database…");
+    archiveBill(endpoint, record, next).then(archived => {
+        record.number = archived.number;
+        record.archiveBusiness = selectedBusiness;
+        record.amounts = { ...archived.amounts, cost: record.amounts.cost };
+        record.gst = archived.gst;
+        if (JSON.stringify(repository.read()) !== baseline) {
+            delete drafts[startingPage];
+            render();
+            throw Error(record.number + " is saved in the database. Local stock changed in another tab and was not updated by this checkout.");
+        }
+        try {
+            repository.write(next);
+        } catch {
+            delete drafts[startingPage];
+            render();
+            throw Error(record.number + " is saved in the database. Local stock could not be saved in this browser.");
+        }
+        state = next;
+        finishCheckout(startingPage, record);
+    }).catch(error => note(error.message)).finally(() => {
+        checkoutInProgress = false;
+        panel.inert = false;
+        billingBusiness.disabled = false;
+        if (page === startingPage) $("#scan")?.focus();
+    });
 }
+
 function currentType() { return page === "Purchases" ? "purchase" : "sale"; }
 function newDraft(type) { return { id: id(), type, date: today(), party: "", original: "", gstMode: "auto", warehouse: mainWarehouse.id, lines: [], method: "Cash", paid: "", cash: "", upi: "", card: "" }; }
 function getDraft() { return drafts[page] ||= newDraft(currentType()); }
@@ -107,7 +163,7 @@ function warehouseName(id) { return warehouses(state).find(entry => entry.id ===
 
 function recordRows(records) {
     return records.map(entry => [escapeHTML(entry.number), escapeHTML(entry.date), documentTypes[entry.type].title,
-        escapeHTML(entry.partyName || "Walk-in"), escapeHTML(warehouseName(entry.warehouse)), money(entry.amounts.total), `<div class="actions">${button("print", entry.id, "Print")}${conversionAction(entry)}</div>`]);
+        escapeHTML(entry.partyName || "Walk-in"), escapeHTML(warehouseName(entry.warehouse)), money(entry.amounts.total), `<div class="actions">${page === "Billbook" ? button("view-bill", entry.id, "View") : ""}${button("print", entry.id, "Print")}${conversionAction(entry)}</div>`]);
 }
 function conversionAction(entry) {
     if (!["quotation", "order"].includes(entry.type)) return "";
@@ -132,12 +188,13 @@ function partyOptions() { return option("", "Walk-in / no party") + state.partie
 function stat(label, value) { return `<div class="card"><small>${label}</small><strong>${value}</strong></div>`; }
 
 function renderHome() {
-    const dated = state.documents.filter(entry => entry.date === today());
+    const visibleBills = state.documents.filter(localBillVisible);
+    const dated = visibleBills.filter(entry => entry.date === today());
     const net = (records, positive, negative) => records.reduce((sum, entry) => sum + (entry.type === positive ? entry.amounts.total : entry.type === negative ? -entry.amounts.total : 0), 0);
     const due = state.parties.reduce((sum, party) => sum + Math.max(0, balances(state, party.id).customer), 0);
     const low = state.items.filter(item => item.stock <= item.low);
     panel.innerHTML = `<div class="cards">${stat("Sales today", money(net(dated, "sale", "saleReturn")))}${stat("Purchases today", money(net(dated, "purchase", "purchaseReturn")))}${stat("Customer dues", money(due))}${stat("Low-stock items", low.length)}</div>` +
-        card("Recent documents", recordsTable(state.documents.slice(0, 6))) +
+        card("Recent documents", recordsTable(visibleBills.slice(0, 6))) +
         card("Low stock", table(["Item", "Available"], low.map(item => [escapeHTML(item.name), unitText(item.stock)])));
 }
 function renderItems() {
@@ -254,15 +311,64 @@ function addLine(itemId, entryUnit = "base") {
 function heldCarts() { return state.held || []; }
 
 function renderBillbook() {
-    panel.innerHTML = card("Billbook", field("Search by number, party or date", "filter", 'id="filter"', "search") + '<div id="record-list"></div>');
+    previewedBill = undefined;
+    const lookup = form("bill-number-lookup",
+        field("Bill number", "number", 'required maxlength="32" placeholder="VM-INV-00001"'), "Find bill");
+    panel.innerHTML = card("Billbook", lookup +
+        field("Filter local bills by number, party or date", "filter", 'id="filter"', "search") +
+        '<div id="record-list"></div>') + '<div id="bill-preview" aria-live="polite"></div>';
     const filter = () => {
         const query = $("#filter").value.trim().toLowerCase();
         $("#record-list").innerHTML = recordsTable(state.documents.filter(entry =>
-            [entry.number, entry.partyName, entry.date, documentTypes[entry.type].title].some(value => (value || "").toLowerCase().includes(query))
+            localBillVisible(entry) && [entry.number, entry.partyName, entry.date, documentTypes[entry.type].title]
+                .some(value => (value || "").toLowerCase().includes(query))
         ));
     };
     $("#filter").addEventListener("input", filter);
     filter();
+}
+
+function localBillVisible(bill) {
+    return !databaseWorkspace || !bill.archiveBusiness || bill.archiveBusiness === billingBusiness.value;
+}
+function viewBill(record) {
+    if (!record) throw Error("Bill not found.");
+    previewedBill = record;
+    const preview = $("#bill-preview");
+    preview.innerHTML = card("Bill " + escapeHTML(record.number), receiptMarkup(record) +
+        button("print-preview", "", "Print this bill"));
+    preview.scrollIntoView?.({ block: "nearest" });
+}
+async function lookupBill(formElement, number) {
+    note("");
+    const key = number.trim().toUpperCase();
+    if (!key) { note("Enter a bill number."); return; }
+    const preview = $("#bill-preview");
+    previewedBill = undefined;
+    preview.replaceChildren();
+    const local = state.documents.find(entry => localBillVisible(entry) && entry.number.toUpperCase() === key);
+    if (local && (!databaseWorkspace || !local.archiveBusiness)) { viewBill(local); return; }
+    if (!databaseWorkspace) { note("Bill " + key + " was not found in this browser."); return; }
+    const submitButton = formElement.querySelector('button');
+    submitButton.disabled = true;
+    const selectedBusiness = billingBusiness.value;
+    const current = () => formElement.isConnected && formElement.elements.number.value.trim().toUpperCase() === key &&
+        billingBusiness.value === selectedBusiness;
+    try {
+        note("Searching the bill archive…");
+        const response = await fetch(billEndpoint() + "/" + encodeURIComponent(key), { cache: "no-store" });
+        if (!current()) return;
+        if (response.status === 404) throw Error("Bill " + key + " was not found for this business.");
+        if (!response.ok || response.redirected) throw Error("Could not open the bill archive. Check your login and try again.");
+        const { draft, number: billNumber, amounts, gst } = await response.json();
+        if (!current()) return;
+        viewBill({ ...draft, number: billNumber, amounts, gst });
+        note("");
+    } catch (error) {
+        if (current()) note(error.message);
+    } finally {
+        submitButton.disabled = false;
+    }
 }
 function renderParties() {
     panel.innerHTML = card("Add customer or supplier",
@@ -373,7 +479,7 @@ function reconciliationReport() {
 }
 function renderReports() {
     const inRange = entry => (!dateFrom || entry.date >= dateFrom) && (!dateTo || entry.date <= dateTo);
-    const docs = state.documents.filter(inRange);
+    const docs = state.documents.filter(entry => localBillVisible(entry) && inRange(entry));
     const cash = cashEntries(state).filter(inRange);
     const cashIn = cash.reduce((sum, entry) => sum + Math.max(0, entry.amount), 0);
     const cashOut = cash.reduce((sum, entry) => sum + Math.max(0, -entry.amount), 0);
@@ -461,6 +567,7 @@ panel.addEventListener("submit", event => {
             }
             case "add-item": addLine(data.product, data.entryUnit); return;
             case "checkout": checkout(data); return;
+            case "bill-number-lookup": lookupBill(event.target, data.number); return;
             case "period":
                 if (data.from && data.to && data.from > data.to) throw Error("Start date must precede end date.");
                 dateFrom = data.from;
@@ -572,12 +679,15 @@ function printDocument(html) {
     window.print();
 }
 function printedSerials(line) {
-    const codes = (line.serials || []).map(serial => state.serials?.find(entry => entry.id === serial)?.code).filter(Boolean);
+    const codes = line.serialNumbers || (line.serials || []).map(serial => state.serials?.find(entry => entry.id === serial)?.code).filter(Boolean);
     return codes.length ? "<br><small>Serials: " + escapeHTML(codes.join(", ")) + "</small>" : "";
 }
 function printRecord(record) {
+    printDocument(receiptMarkup(record));
+}
+function receiptMarkup(record) {
     const { amounts } = record;
-    printDocument(`<article class="receipt ${state.settings.paper === "80mm" ? "thermal" : ""}">
+    return `<article class="receipt ${state.settings.paper === "80mm" ? "thermal" : ""}">
         <h2>VM Enterprises</h2><p>${escapeHTML(record.business.address)}<br>${record.business.gstin ? "GSTIN " + escapeHTML(record.business.gstin) : ""} ${escapeHTML(record.business.phone)}</p>
         <h3>${documentTypes[record.type].title} ${escapeHTML(record.number)}</h3>
         <p>${escapeHTML(record.date)} · ${escapeHTML(record.partyName || "Walk-in")} ${escapeHTML(record.partyGstin || "")}<br>${escapeHTML(record.partyAddress)}</p>
@@ -587,7 +697,7 @@ function printRecord(record) {
         <p>Subtotal ${money(amounts.net)} · Discount ${money(amounts.discount)} · ${gstText(record.gst || gstBreakdown(amounts.tax, "unclassified"))}</p>
         <p><strong>Total ${money(amounts.total)}</strong></p>
         ${documentTypes[record.type].balance === 1 ? `<p>Paid ${money(record.paid)} · Due ${money(amounts.total - record.paid)} · ${escapeHTML(record.method)}</p>` : ""}
-        </article>`);
+        </article>`;
 }
 
 const code128 = (
@@ -775,7 +885,7 @@ async function updateSoftware(trigger) {
     trigger.disabled = true;
     status.textContent = "Checking GitHub…";
     try {
-        if (location.pathname.startsWith("/vm/")) {
+        if (databaseWorkspace) {
             await showJavaRelease(status);
             return;
         }
@@ -819,6 +929,8 @@ panel.addEventListener("click", event => {
             case "edit": editing = value; renderItems(); panel.scrollIntoView(); break;
             case "cancel-edit": editing = ""; renderItems(); break;
             case "convert": convertDocument(value); break;
+            case "view-bill": viewBill(state.documents.find(entry => entry.id === value && localBillVisible(entry))); break;
+            case "print-preview": if (previewedBill) printRecord(previewedBill); break;
             case "print": printRecord(state.documents.find(entry => entry.id === value)); break;
             case "labels": printLabels(state.items.find(item => item.id === value)); break;
             case "remove": getDraft().lines.splice(Number(value), 1); renderBilling(true); break;
@@ -863,3 +975,5 @@ panel.addEventListener("click", event => {
 window.addEventListener("hashchange", () => { note(""); safe(render); });
 window.addEventListener("afterprint", () => $("#printout").replaceChildren());
 safe(render);
+loadBillingBusinesses().then(() => { if (databaseWorkspace && page === "Billbook") renderBillbook(); });
+billingBusiness?.addEventListener("change", () => { if (page === "Billbook") renderBillbook(); });

@@ -41,4 +41,56 @@ test('standalone workspace prints labels and reprints an invoice without saving 
  expect(printed[1]).toContain('INV-00001');
  expect(printed[2]).toEqual(printed[1]);
  await expect(page.locator('#record-list tbody tr')).toHaveCount(1);
+ await page.getByLabel('Bill number').fill(' inv-00001 ');
+ await page.getByRole('button', {name:'Find bill'}).click();
+ await expect(page.locator('#bill-preview')).toContainText('Test product');
+ await page.getByLabel('Bill number').fill('INV-99999');
+ await page.getByRole('button', {name:'Find bill'}).click();
+ await expect(page.locator('#notice')).toContainText('was not found');
+});
+
+
+test('Spring workspace archives checkout and looks up the bill from a fresh browser', async ({page}) => {
+ const path = require('node:path');
+ const workspace = path.join(__dirname, '../src/main/resources/static/vm');
+ await page.route('**/vm/*', route => {
+  const asset = new URL(route.request().url()).pathname.split('/').at(-1);
+  if (asset === 'csrf') return route.fulfill({json:{header:'X-CSRF-TOKEN', value:'test-csrf'}});
+  return route.fulfill({path:path.join(workspace, asset === 'workspace' ? 'index.html' : asset)});
+ });
+ await page.route('**/api/v1/dashboard/businesses', route => route.fulfill({json:[{id:42, name:'VM Enterprises'}]}));
+ let archive;
+ await page.route('**/api/v1/businesses/42/workspace-bills', async route => {
+  expect(route.request().method()).toBe('POST');
+  expect(await route.request().headerValue('x-csrf-token')).toBe('test-csrf');
+  const draft = route.request().postDataJSON();
+  archive = {number:'VM-INV-00421', draft, amounts:{net:10000, tax:0, discount:0, total:10000},
+   gst:{mode:'unclassified', cgst:0, sgst:0, igst:0, unclassified:0}};
+  await route.fulfill({json:archive});
+ });
+ await page.route('**/api/v1/businesses/42/workspace-bills/VM-INV-00421', route =>
+  route.fulfill(archive ? {json:archive} : {status:404}));
+ await page.addInitScript(() => { window.print = () => {}; });
+ await page.goto('/vm/workspace#Items');
+ const item = page.locator('#item');
+ for (const [name, value] of Object.entries({name:'Archived product', barcode:'ARCH-01', mrp:'150', price:'100', cost:'60', stock:'2'})) {
+  await item.locator(`[name="${name}"]`).fill(value);
+ }
+ await item.getByRole('button', {name:'Save item'}).click();
+ await page.getByRole('navigation').getByRole('link', {name:'Sales', exact:true}).click();
+ const scan = page.getByLabel('Scan barcode or enter code');
+ await scan.fill('ARCH-01');
+ await scan.press('Enter');
+ await page.getByRole('button', {name:'Save bill'}).click();
+ await expect(page.locator('#notice')).toContainText('VM-INV-00421 saved');
+ expect(archive.draft.lines[0].name).toBe('Archived product');
+ expect(archive.draft.paid).toBe(10000);
+ await page.evaluate(() => localStorage.removeItem('vm-enterprises.v1'));
+ await page.goto('/vm/workspace#Billbook');
+ await page.reload();
+ await expect(page.getByLabel('Billing business')).toHaveValue('42');
+ await page.getByLabel('Bill number').fill('vm-inv-00421');
+ await page.getByRole('button', {name:'Find bill'}).click();
+ await expect(page.locator('#bill-preview')).toContainText('Archived product');
+ await expect(page.getByRole('button', {name:'Print this bill'})).toBeVisible();
 });

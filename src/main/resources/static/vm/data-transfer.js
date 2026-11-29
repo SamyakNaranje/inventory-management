@@ -199,7 +199,7 @@ function readBackup(text) {
             ![entry.partyName, entry.partyGstin, entry.partyAddress].every(optionalText) || !isObject(entry.amounts) ||
             !["net", "discount", "tax", "total", "cost"].every(key => isWhole(entry.amounts[key])) ||
             entry.amounts.net + entry.amounts.tax !== entry.amounts.total || entry.paid > entry.amounts.total ||
-            !isText(entry.number) || documentNumbers.has(entry.number)) return false;
+            !isText(entry.number) || documentNumbers.has(entry.archiveBusiness ? entry.archiveBusiness + ":" + entry.number : entry.number)) return false;
         if (entry.gst !== undefined) {
             if (!isObject(entry.gst) || !gstModes.slice(1).includes(entry.gst.mode)) return false;
             const expected = gstBreakdown(entry.amounts.tax, entry.gst.mode);
@@ -207,6 +207,12 @@ function readBackup(text) {
         }
         if (entry.split != null && (!isObject(entry.split) || !["cash", "upi", "card"].every(key => isWhole(entry.split[key])) ||
             entry.split.cash + entry.split.upi + entry.split.card !== entry.paid)) return false;
+        if (entry.archiveBusiness !== undefined) {
+            if (typeof entry.archiveBusiness !== "string" || !/^\d+$/.test(entry.archiveBusiness) ||
+                !new RegExp("^VM-" + documentTypes[entry.type].prefix + "-\\d{5,}$").test(entry.number)) return false;
+            documentNumbers.add(entry.archiveBusiness + ":" + entry.number);
+            return true;
+        }
         const match = entry.number.match(new RegExp("^" + documentTypes[entry.type].prefix + "-(\\d{5,})$"));
         if (!match || !isPositive(Number(match[1])) || Number(match[1]) > (state.next[entry.type] || 0)) return false;
         documentNumbers.add(entry.number);

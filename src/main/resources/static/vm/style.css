@@ -45,3 +45,6 @@ td input{min-width:5rem}
  .label-large .barcode-label{width:58mm;height:40mm}
  .label-large .barcode-label svg{height:18mm}
 }
+
+#billing-business{max-width:22rem;margin-top:12px}
+#bill-number-lookup{margin-bottom:14px}
