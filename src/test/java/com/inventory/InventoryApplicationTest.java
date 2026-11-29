@@ -15,7 +15,7 @@ class InventoryApplicationTest {
  @Autowired MockMvc mvc;
  @Test void legacyStatus() throws Exception {mvc.perform(get("/api/status")).andExpect(status().isOk());}
  @Test void versionedStatus() throws Exception {mvc.perform(get("/api/v1/status")).andExpect(status().isOk());}
- @Test void anonymousRedirect() throws Exception {mvc.perform(get("/")).andExpect(status().is3xxRedirection());}
+ @Test void anonymousRedirect() throws Exception {mvc.perform(get("/").accept(MediaType.TEXT_HTML)).andExpect(status().is3xxRedirection());}
  @Test @WithMockUser void home() throws Exception {mvc.perform(get("/")).andExpect(status().isOk()).andExpect(view().name("index"));}
  @Test void login() throws Exception {mvc.perform(get("/login")).andExpect(status().isOk());}
 
