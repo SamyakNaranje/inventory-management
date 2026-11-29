@@ -201,3 +201,20 @@ curl -b cookies.txt http://localhost:8080/api/v1/businesses/1/categories
 curl -b cookies.txt -H 'X-CSRF-TOKEN: TOKEN' -H 'Content-Type: application/json' -d '{"name":"Grocery"}' http://localhost:8080/api/v1/businesses/1/categories
 ```
 Mutating endpoints require a valid session and CSRF token. Product JSON fields: categoryId, sku, barcode, name, unit, mrp, sellingPrice, purchasePrice, hsn, taxRate, reorderLevel. PUT and DELETE /products/{id} update and deactivate respectively.
+
+## VM Enterprises local billing workspace
+
+Run this workspace without database configuration:
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1 --directory src/main/resources/static/vm
+```
+
+Open http://127.0.0.1:8000. An authenticated Spring Boot user can open the local workspace from the existing home screen via the Spring MVC route `/vm/workspace`. Both entry points serve the same view and browser-side behavior. The standalone workspace stores data in the current browser and origin through the adapter in `store.js`. Use one active tab for billing. Browser data is device-local and clearing it removes the records. Shared accounts, durable backups and database-backed transactions require server integration.
+
+Add an item and its manufacturer barcode in **Items**, or leave the barcode blank to generate one. In **Sales**, focus the scan field and configure the USB or wireless HID scanner to append Enter. **Billbook** can reprint a saved document without changing stock. In **Settings**, choose A4 or 80 mm receipts and match the paper size in the system print dialog. In **Items**, choose the copy count and print Code 128 labels. Settings supports 50 × 30 mm and 58 × 40 mm media. Print at actual size and test alignment and scan readability on the intended hardware.
+
+
+Use **Stock** to record manual additions or deductions with a reason and before/after quantities. In **Billbook**, open a quotation as a sales invoice or a purchase order as a purchase bill, then review and save the new document. Stock changes at checkout. **Reports** includes a date-filtered Cashbook based on recorded cash payments, the cash share of split payments, and expenses marked as cash.
+
+Checkout through the Spring MVC workspace calculates invoice totals in Java and checks that the browser preview agrees before saving. The standalone workspace calculates locally. In both modes, bill records and stock are still stored in the browser.
