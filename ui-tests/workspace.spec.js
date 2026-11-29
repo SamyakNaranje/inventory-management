@@ -47,6 +47,21 @@ test('standalone workspace prints labels and reprints an invoice without saving 
  await page.getByLabel('Bill number').fill('INV-99999');
  await page.getByRole('button', {name:'Find bill'}).click();
  await expect(page.locator('#notice')).toContainText('was not found');
+
+ await navigation.getByRole('link', {name:'Settings', exact:true}).click();
+ await page.getByLabel('Receipt paper').selectOption('80mm');
+ await page.getByRole('button', {name:'Save settings'}).click();
+ await navigation.getByRole('link', {name:'Billbook', exact:true}).click();
+ await page.getByLabel('Bill number').fill('INV-00001');
+ await page.getByRole('button', {name:'Find bill'}).click();
+ await page.getByRole('button', {name:'Print this bill'}).click();
+ await page.setViewportSize({width:272, height:800});
+ await page.emulateMedia({media:'print'});
+ const receipt = page.locator('#printout .thermal');
+ await expect(receipt.locator('.thermal-item')).toContainText('Test product');
+ await expect(receipt.locator('.thermal-item-details')).toContainText('MRP');
+ await expect(receipt.locator('.thermal-line-total strong')).toContainText('₹100.00');
+ expect(await receipt.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(272);
 });
 
 

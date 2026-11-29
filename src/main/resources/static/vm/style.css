@@ -30,12 +30,18 @@ td input{min-width:5rem}
 .actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
 #printout{display:none}
 @media(max-width:760px){body{display:block}aside{padding:14px}nav{display:flex;overflow:auto;margin-top:10px}main{padding:16px}}
+.receipt.thermal{overflow-wrap:anywhere;line-height:1.35}
+.thermal-items{border-top:1px solid #bbb}
+.thermal-item{min-width:0;padding:6px 0;border-bottom:1px solid #bbb;break-inside:avoid}
+.thermal-line-total{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content);gap:8px;margin:2px 0}
+.thermal-line-total strong{text-align:right}
+.thermal-item-details{display:block}
 @media print{
  body{display:block;background:white;color:black}
  body>aside,body>main{display:none}
  #printout{display:block}
  .receipt{width:100%;margin:auto}
- .receipt.thermal{max-width:72mm;font-size:10pt}
+ .receipt.thermal{max-width:72mm;font-size:9pt;color:#000}
  .receipt th,.receipt td{white-space:normal;padding:4px;border-color:#ddd}
  .label-sheet{display:flex;flex-wrap:wrap;gap:2mm}
  .barcode-label{width:50mm;height:30mm;text-align:center;border:1px solid #aaa;padding:1mm;overflow:hidden;break-inside:avoid;font:9pt system-ui}
