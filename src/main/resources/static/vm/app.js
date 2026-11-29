@@ -558,7 +558,7 @@ panel.addEventListener("change", event => {
     });
 });
 
-function print(html) {
+function printDocument(html) {
     $("#printout").innerHTML = html;
     window.print();
 }
@@ -568,7 +568,7 @@ function printedSerials(line) {
 }
 function printRecord(record) {
     const { amounts } = record;
-    print(`<article class="receipt ${state.settings.paper === "80mm" ? "thermal" : ""}">
+    printDocument(`<article class="receipt ${state.settings.paper === "80mm" ? "thermal" : ""}">
         <h2>VM Enterprises</h2><p>${escapeHTML(record.business.address)}<br>${record.business.gstin ? "GSTIN " + escapeHTML(record.business.gstin) : ""} ${escapeHTML(record.business.phone)}</p>
         <h3>${documentTypes[record.type].title} ${escapeHTML(record.number)}</h3>
         <p>${escapeHTML(record.date)} · ${escapeHTML(record.partyName || "Walk-in")} ${escapeHTML(record.partyGstin || "")}<br>${escapeHTML(record.partyAddress)}</p>
@@ -614,7 +614,7 @@ function printLabels(item) {
         ${barcodeGraphic(item.barcode)}${escapeHTML(item.barcode)}<br>
         MRP ${money(item.mrp)} · Sale ${money(Math.round(item.price * (10000 + item.tax) / 10000))}</div>`;
     const size = state.settings.labelSize === "58x40" ? "label-large" : "";
-    print(`<div class="label-sheet ${size}">${label.repeat(copies)}</div>`);
+    printDocument(`<div class="label-sheet ${size}">${label.repeat(copies)}</div>`);
 }
 
 function showLedger(partyId) {
