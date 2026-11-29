@@ -16,6 +16,9 @@ CI now includes schema migration and negative-stock constraint tests, packaged a
 ## Phase 6 — Authentication
 Spring Security form login, database-backed user lookup with parameterized SQL, BCrypt encoder, session fixation protection, CSRF and POST logout added. No default accounts. Provisioning, password reset, tenant-specific authorization and authenticated browser tests remain pending. Existing role lookup is not a tenant authorization mechanism; do not use it for business data access. Build verification pending.
 
+## Phase 7 — Business-scoped authorization
+BusinessAccess checks active user membership and role for each requested business using parameterized SQL. Permission and admin-check endpoints added. Future catalog, billing and report services must invoke this guard and scope all queries; these modules are not yet implemented. Global login roles alone do not authorize tenant operations. Mock authorization test added; execution pending.
+
 ## Scope
 Retail inventory and POS for desktop and mobile, inspired by myBillBook workflows, with original branding. Admin and cashier roles; Java Spring Boot MVC and PostgreSQL. Local LAN operation without internet; remote access and disconnected-device synchronization are separate capabilities.
 
@@ -152,6 +155,13 @@ Java 21, Maven, PostgreSQL. Configure database credentials through environment v
 Health check: `curl http://localhost:8080/actuator/health` (database connectivity included; verification pending).
 
 Actual form-login cURL (requires provisioned account): obtain CSRF token and cookie from `GET /login`, then POST URL-encoded `username`, `password`, `_csrf` to `/login` with the same cookie. POST `/logout` with a fresh CSRF token. Proposed JSON auth endpoints below are not implemented.
+
+Implemented access endpoints (authenticated session required):
+```bash
+curl -b cookies.txt http://localhost:8080/api/v1/businesses/1/access
+curl -b cookies.txt http://localhost:8080/api/v1/businesses/1/access/admin
+```
+The second endpoint requires ADMIN membership for that business. Unauthenticated API requests receive 401; denied membership receives 403.
 
 ## Important API endpoints and cURL examples (proposed contracts, not working yet)
 Examples assume local server and authenticated cookie session. CSRF token must be obtained from the planned session endpoint and supplied for writes. Update examples to match actual implementation and test them in each phase.

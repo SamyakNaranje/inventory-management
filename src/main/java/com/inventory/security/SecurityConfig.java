@@ -21,6 +21,7 @@ public class SecurityConfig {
  }
  @Bean SecurityFilterChain security(HttpSecurity http)throws Exception{
   return http.authorizeHttpRequests(a->a.requestMatchers("/login","/css/**","/js/**","/api/status","/api/v1/status","/actuator/health").permitAll().anyRequest().authenticated())
+   .exceptionHandling(e->e.defaultAuthenticationEntryPointFor(new org.springframework.security.web.authentication.HttpStatusEntryPoint(org.springframework.http.HttpStatus.UNAUTHORIZED),new org.springframework.security.web.util.matcher.AntPathRequestMatcher("/api/**")))
    .formLogin(f->f.loginPage("/login").defaultSuccessUrl("/",true).permitAll())
    .logout(l->l.logoutSuccessUrl("/login?logout").invalidateHttpSession(true).deleteCookies("JSESSIONID"))
    .sessionManagement(s->s.sessionFixation(f->f.changeSessionId())).build();
