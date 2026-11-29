@@ -51,6 +51,8 @@ Requirements baseline documented; stakeholder confirmation of open decisions and
 Retail POS for desktop and mobile: admin/cashier, products, pricing, barcode labels, stock, purchases, sales, GST/non-GST invoices, payments, returns, accounting and reports.
 
 ## Architecture
+Detailed Phase 2 design: [System architecture](docs/architecture.md). Versioned API convention: `/api/v1`; validation and malformed JSON errors use Problem Details. Transaction, tenancy and offline contracts are documented but not yet implemented.
+
 Java 21, Spring Boot MVC, Thymeleaf/Bootstrap responsive PWA, REST APIs, Spring Security, PostgreSQL, Flyway, Maven, ZXing, Java Print Service, Docker. Mobile packaging via Capacitor and local print bridge subject to device testing.
 View → Controller → Service → Repository → PostgreSQL. DTO validation at boundaries; transactions in services. Local server supports LAN billing without internet; disconnected mobile billing requires a durable outbox and reconciliation.
 
@@ -130,7 +132,7 @@ Java 21, Maven, PostgreSQL. Configure database credentials through environment v
 
 ## Implemented scaffold endpoint
 
-`curl http://localhost:8080/api/status` (requires running application; verification pending).
+`curl http://localhost:8080/api/v1/status` (legacy `/api/status` also supported) (requires running application; verification pending).
 
 ## Important API endpoints and cURL examples (proposed contracts, not working yet)
 Examples assume local server and authenticated cookie session. CSRF token must be obtained from the planned session endpoint and supplied for writes. Update examples to match actual implementation and test them in each phase.

@@ -11,5 +11,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class InventoryApplicationTest {
  @Autowired MockMvc mvc;
  @Test void status() throws Exception {mvc.perform(get("/api/status")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));}
+ @Test void versionedStatus() throws Exception {mvc.perform(get("/api/v1/status")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));}
  @Test void home() throws Exception {mvc.perform(get("/")).andExpect(status().isOk()).andExpect(view().name("index"));}
 }
