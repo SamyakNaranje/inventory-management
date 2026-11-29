@@ -39,7 +39,7 @@ function setup() {
             if (file === state.omit) return new Response(null, { status: 404 });
             if (file === "update-manifest.json") return Response.json({ format: "vm-enterprises-browser", version: 1 });
             if (file === "index.html") return new Response("<title>VM Enterprises</title>");
-            return new Response(file + " for " + state.sha);
+            return new Response(file + " for " + state.sha + (file === "app.js" ? ' "software-update"' : ""));
         }
         return new Response("original workspace");
     };
@@ -79,7 +79,7 @@ test("only a compatible successful push can replace the local workspace", async 
     state.omit = "";
     const { latest } = await message("check");
     await message("install", latest);
-    assert.equal(await getAsset("app.js"), "app.js for " + sha);
+    assert.equal(await getAsset("app.js"), "app.js for " + sha + ' "software-update"');
     assert.equal((await message("check")).latest, null);
 });
 
@@ -92,15 +92,15 @@ test("partial downloads, a stale candidate and another tab preserve the installe
     const { latest } = await message("check");
     state.omit = "style.css";
     await assert.rejects(message("install", latest), /Could not download/);
-    assert.equal(await getAsset("app.js"), "app.js for " + sha);
+    assert.equal(await getAsset("app.js"), "app.js for " + sha + ' "software-update"');
 
     state.omit = "";
     state.windows = [{ id: "other", url: scope + "#Sales" }];
     await assert.rejects(message("install", latest), /Close other/);
-    assert.equal(await getAsset("app.js"), "app.js for " + sha);
+    assert.equal(await getAsset("app.js"), "app.js for " + sha + ' "software-update"');
 
     state.windows = [];
     await assert.rejects(message("install", { sha, number: 7 }), /version changed/);
     await message("install", latest);
-    assert.equal(await getAsset("app.js"), "app.js for " + nextSha);
+    assert.equal(await getAsset("app.js"), "app.js for " + nextSha + ' "software-update"');
 });
