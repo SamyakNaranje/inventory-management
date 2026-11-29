@@ -69,3 +69,58 @@ test("backup round-trip preserves invoice numbers, stock, held carts and expense
     assert.throws(() => run("readBackup(makeBackup({ ...state, items: [item, item] }))"), /Invalid item/);
     assert.throws(() => run('readBackup(JSON.stringify({ format: backupFormat, version: 2, state }))'), /Unsupported/);
 });
+
+test("warehouse movements preserve batch quantities and expired stock is unavailable for sale", () => {
+    const run = workspace();
+    run(`const state = repository.read();
+        const [item] = prepareItemImport(state, readItemCsv(itemCsvTemplate));
+        state.items.push(item);
+        addWarehouse(state, "Outlet");
+        const outlet = state.warehouses[0].id;
+        const batch = { item: item.id, warehouse: "main" };
+        assignBatch(state, { ...batch, number: "expired", expiry: "2020-01-01", qty: 4000 });
+        assignBatch(state, { ...batch, number: "valid", expiry: "2099-01-01", qty: 6000 });
+        transferStock(state, { item: item.id, from: "main", to: outlet, qty: 7000, date: "2026-11-29" });
+        const line = { item: item.id, name: item.name, mrp: item.mrp, cost: item.cost, price: item.price,
+            tax: item.tax, qty: 2000, discount: 0 };
+        const draft = { id: id(), type: "sale", date: "2026-11-29", party: "", original: "", warehouse: outlet,
+            gstMode: "local", method: "Cash", lines: [line], paid: 11200 };`);
+    assert.equal(run("item.stock"), 20000);
+    assert.equal(run("stockAt(item, outlet)"), 7000);
+    assert.throws(() => run("saveDocument(state, {...draft, lines: [{ ...line, qty: 5000 }]})"), /Insufficient sellable stock/);
+    assert.equal(run("state.documents.length"), 0);
+    run(`const sale = saveDocument(state, draft);
+        const refund = saveDocument(state, {...draft, id: id(), type: "saleReturn", paid: 0,
+            original: sale.id, warehouse: "main", lines: [{ ...line, qty: 1000 }]});
+        const restored = readBackup(makeBackup(state));`);
+    assert.equal(run("refund.warehouse === outlet"), true);
+    assert.equal(run("sale.gst.cgst"), 600);
+    assert.equal(run("refund.gst.sgst"), 300);
+    assert.equal(run("state.batches.find(batch => batch.number === 'valid').stock[outlet]"), 2000);
+    assert.equal(run("restored.items[0].stock"), 19000);
+});
+
+test("customer bill allocation rejects overpayment and the GST register includes signed returns", () => {
+    const run = workspace();
+    run(`const state = repository.read();
+        state.settings.gstin = "27ABCDE1234F1Z5";
+        const party = { id: id(), name: "Outlet", phone: "", address: "", gstin: "24ABCDE1234F1Z5" };
+        state.parties.push(party);
+        const [item] = prepareItemImport(state, readItemCsv(itemCsvTemplate));
+        state.items.push(item);
+        const line = { item: item.id, name: item.name, mrp: item.mrp, cost: item.cost, price: item.price,
+            tax: item.tax, qty: 1000, discount: 0 };
+        const draft = { id: id(), type: "sale", date: "2026-11-29", party: party.id, original: "", gstMode: "auto",
+            method: "Credit", paid: 0, lines: [line] };
+        const sale = saveDocument(state, draft);
+        const payment = { id: id(), party: party.id, document: sale.id, side: "customer", refund: false,
+            method: "UPI", date: draft.date, amount: 2000 };
+        recordPayment(state, payment);`);
+    assert.equal(run("sale.gst.igst"), 600);
+    assert.equal(run("documentBalance(state, sale)"), 3600);
+    assert.throws(() => run("recordPayment(state, { ...payment, amount: 3601 })"), /exceeds the remaining/);
+    run('saveDocument(state, { ...draft, id: id(), type: "saleReturn", original: sale.id });');
+    assert.equal(run("documentBalance(state, sale)"), -2000);
+    assert.equal(run("gstRegister(state.documents).reduce((sum, row) => sum + row.tax.igst * row.sign, 0)"), 0);
+    assert.equal(run("readBackup(makeBackup(state)).payments.length"), 1);
+});
