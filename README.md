@@ -234,3 +234,9 @@ Run the data-transfer tests with `node ui-tests/data-transfer-check.cjs`.
 - In **Payments**, optionally apply a payment to a specific outstanding invoice or purchase bill. Reports shows document balances and separate party balances. Unallocated payments affect the party balance. Linked returns and payments adjust the corresponding document balance.
 
 - To track individual units, register serial numbers against unassigned stock in **Stock**. Include the actual serials when transferring or selling tracked units. A sales return uses serials from its original invoice. A serial cannot be in two warehouses or on two active sales at once. Batch and serial assignments draw from the same unassigned stock.
+
+### Updating the workspace
+
+Open **Settings → Update** in the standalone workspace on localhost or HTTPS. The app checks the configured GitHub branch for a successful `Java CI` push build with a compatible browser-update manifest. After confirmation, it downloads the workspace files from that exact commit, switches to the complete bundle, and reloads. Save or hold open carts and close other workspace tabs before updating. Saved browser data remains on the same origin.
+
+On the Spring MVC route, **Update** checks for the repository's published GitHub releases. Server administrators install a Java release using their deployment process. The browser updater installs only the standalone workspace.
